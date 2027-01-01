@@ -1,0 +1,70 @@
+// Test na komputerze z prawdziwymi modelami, które pobiera aplikacja:
+//  1. każdy tensor każdego GGUF ma typ, który backend Hexagon potrafi policzyć,
+//  2. cały potok tekst -> WAV działa i daje dźwięk, a nie ciszę ani NaN.
+// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav>
+
+#include <audiogen-cpp/acestep/engine.h>
+
+#include <cmath>
+#include <cstdio>
+#include <exception>
+
+#include "acestep/stage_placement.h"
+#include "wav_writer.h"
+
+namespace ace = tts_cpp::acestep;
+
+static bool npu_can_run(const char * path) {
+    gguf_init_params ip{ true, nullptr };
+    gguf_context * g = gguf_init_from_file(path, ip);
+    if (!g) { printf("FAIL: nie można otworzyć %s\n", path); return false; }
+    const int64_t bad = ace::first_tensor_hexagon_cannot_run(g);
+    if (bad < 0) {
+        printf("OK: %s (%lld tensorów) pasuje do NPU\n", path, (long long) gguf_get_n_tensors(g));
+    } else {
+        printf("FAIL: %s: %s ma typ %s\n", path, gguf_get_tensor_name(g, bad), ggml_type_name(gguf_get_tensor_type(g, bad)));
+    }
+    gguf_free(g);
+    return bad < 0;
+}
+
+int main(int argc, char ** argv) {
+    if (argc != 6) return 2;
+    bool ok = true;
+    for (int i = 1; i <= 4; ++i) ok = npu_can_run(argv[i]) && ok;
+    if (!ok) return 1;
+    try {
+        ace::EngineOptions o;
+        o.text_enc_model_path = argv[1];
+        o.lm_model_path       = argv[2];
+        o.dit_model_path      = argv[3];
+        o.vae_model_path      = argv[4];
+        o.backend             = "cpu";
+        o.verbose             = true;
+        auto engine = ace::Engine::create(o);
+
+        ace::GenerateParams p;
+        p.caption        = "energetyczny polski rock, żeński wokal, gitary";
+        p.lyrics         = "[Verse]\nJadę przez miasto, światła w oczach mam\nNoc jest otwarta, nie jestem sam";
+        p.vocal_language = "pl";
+        p.duration       = 10.0f;
+        p.seed           = 42;
+        const auto r = engine->generate(p);
+
+        double energy = 0.0;
+        for (const float s : r.pcm) {
+            if (!std::isfinite(s)) { printf("FAIL: NaN w dźwięku\n"); return 1; }
+            energy += (double) s * s;
+        }
+        const double rms     = r.pcm.empty() ? 0.0 : std::sqrt(energy / (double) r.pcm.size());
+        const double seconds = (double) r.pcm.size() / r.channels / r.sample_rate;
+        printf("RESULT: %.2f s, rms %.4f, bpm %d, key '%s', lang '%s'\n", seconds, rms, r.metadata.bpm,
+               r.metadata.keyscale.c_str(), r.metadata.vocal_language.c_str());
+        write_wav16(argv[5], r.pcm, r.sample_rate, r.channels);
+        if (seconds < 8.0 || rms < 0.01) { printf("FAIL: cisza lub za krótko\n"); return 1; }
+    } catch (const std::exception & e) {
+        printf("FAIL: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}

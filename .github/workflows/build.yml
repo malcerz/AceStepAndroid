@@ -1,0 +1,39 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Biblioteki natywne (NPU, GPU, CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/snapdragon-toolchain/arm64-android:v0.7
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: jnilibs-${{ hashFiles('native/CMakeLists.txt', 'native/versions.env', 'native/acestep_jni.cpp', 'native/wav_writer.h', 'scripts/*.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          scripts/fetch-sources.sh
+          scripts/build-native-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs
+          path: app/src/main/jniLibs
+          if-no-files-found: error
+          retention-days: 7
