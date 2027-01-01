@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,9 +55,10 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
     var details by remember { mutableStateOf<Song?>(null) }
     var deleting by remember { mutableStateOf<Song?>(null) }
     val context = LocalContext.current
-    var exporting by remember { mutableStateOf<Song?>(null) }
+    // Zapisane, bo system może odtworzyć ekran, gdy otwarte jest okno wyboru pliku.
+    var exporting by rememberSaveable { mutableStateOf<String?>(null) }
     val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val song = exporting
+        val song = vm.songs.value.firstOrNull { it.id == exporting }
         exporting = null
         if (uri != null && song != null) vm.exportSong(song, uri)
     }
@@ -89,7 +91,7 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
                     context.startActivity(Intent.createChooser(send, "Udostępnij piosenkę"))
                 },
                 onExport = { vm.export(song) },
-                onExportJson = { exporting = song; exportFile.launch(vm.jsonName(song.title)) },
+                onExportJson = { exporting = song.id; exportFile.launch(vm.jsonName(song.title)) },
                 onDelete = { deleting = song },
             )
         }

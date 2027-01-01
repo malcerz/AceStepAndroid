@@ -14,7 +14,7 @@ Docelowy telefon: **Snapdragon 8 Gen 5 (SM8845, Hexagon v81), 16 GB RAM**, Andro
 | Pobieranie modeli w aplikacji | tak, w telefonie z SM8845 (wersja 0.1.0) |
 | Przenoszenie modeli do `Modele/Music` i anulowanie generowania | jeszcze nie |
 | Generowanie na NPU w telefonie z SM8845 | tak, mniej więcej w czasie trwania utworu |
-| DiT XL na NPU | jeszcze nie |
+| DiT XL SFT i kompozytor 4B na NPU | jeszcze nie |
 
 Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 Elite (Hexagon v79), z modelami trzymanymi w pamięci. Dla 8 Gen 5 nie ma jeszcze pomiaru.
 
@@ -26,7 +26,7 @@ Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 El
 
 ## Na co uważać
 
-- **Polskie teksty pisz samodzielnie.** W trybie „Z opisu” tekst układa model. W testach po polsku wychodził bełkot, po angielsku zdania były poprawne, ale luźno związane z tematem.
+- **Polskie teksty pisz samodzielnie.** W trybie „Z opisu” tekst układa model. W testach po polsku wychodził bełkot, po angielsku zdania były poprawne, ale luźno związane z tematem. Rozszerzanie tekstu też potrafi przekręcić polskie słowa.
 - Utwór może wyjść do około 20 s dłuższy, niż ustawisz.
 - Opisy stylu po angielsku, np. `energetic rock, female vocals, electric guitars`.
 
@@ -38,9 +38,16 @@ Po otwarciu aplikacja sprawdza najnowsze wydanie na GitHubie. Gdy jest nowsze, p
 
 Pliki GGUF leżą w `Modele/Music` i zostają po odinstalowaniu aplikacji. Można je też wgrać ręcznie, pod tymi samymi nazwami co w [repozytorium modeli](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/tree/666ac70204440867d8c01ba4b119cc79c95b370a). Ręcznie wgrane pliki aplikacja rozpoznaje po nazwie i rozmiarze.
 
-### Większy model dźwięku
+### Cięższe modele
 
-Przełącznik **DiT XL** na karcie **Modele** włącza `acestep-v15-xl-turbo-Q8_0` (5,3 GB). Generowanie trwa z nim dłużej i zajmuje więcej RAM-u. Na NPU w telefonie nie jest jeszcze sprawdzony.
+Na karcie **Modele** wybierasz osobno kompozytora (0.6B, 1.7B, 4B) i syntezę (DiT turbo, DiT XL turbo, DiT XL SFT). XL SFT liczy 50 kroków zamiast 8, więc synteza trwa kilkanaście razy dłużej. Kompozytor 4B i DiT XL SFT są sprawdzone na CPU w GitHub Actions, na NPU jeszcze nie.
+
+## Opis, tekst i JSON
+
+- Do modelu trafia dokładnie ten opis i tekst, który wpiszesz. **Rozszerz opis** i **Rozszerz tekst** działają jak *Enhance Caption* i *Enhance Lyrics* w wersji komputerowej: kompozytor wpisuje wynik do pola, razem z tempem, tonacją i metrum. Zmianę można cofnąć.
+- **Z opisu** działa jak tryb prosty na komputerze: kompozytor układa opis i tekst do poprawienia, a utwór powstaje po dotknięciu **Generuj**.
+- **Wczytaj JSON** i **Zapisz JSON** używają formatu [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) z komputera (pliki zapisywane obok utworów). Zgodność sprawdza CI na prawdziwym kodzie wersji komputerowej.
+- JSON zapisany z piosenki zawiera też jej kompozycję (`audio_codes`). Drugi program odtworzy ten sam utwór, brzmienie może się trochę różnić.
 
 ## Gdy NPU nie ruszy
 

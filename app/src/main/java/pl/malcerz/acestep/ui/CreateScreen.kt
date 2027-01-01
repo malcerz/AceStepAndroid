@@ -110,7 +110,9 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                     SegmentedButton(
                         selected = form.simple == simple,
                         // Teksty pisane przez model mają sens głównie po angielsku, patrz README.
-                        onClick = { vm.updateForm { it.copy(simple = simple, language = if (simple) "en" else "pl") } },
+                        onClick = {
+                            if (form.simple != simple) vm.updateForm { it.copy(simple = simple, language = if (simple) "en" else "pl") }
+                        },
                         shape = SegmentedButtonDefaults.itemShape(i, 2),
                     ) { Text(label) }
                 }

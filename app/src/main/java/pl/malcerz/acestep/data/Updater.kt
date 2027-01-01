@@ -49,9 +49,9 @@ object Updater {
         if (!force && lastCheck != 0L && now - lastCheck < CHECK_INTERVAL_MS) return current is UpdateState.Available
         val latest = withContext(Dispatchers.IO) { fetchLatest() }
         lastCheck = now
-        val newer = latest != null && isNewer(latest.version, installedVersion(context))
-        _state.value = if (newer) UpdateState.Available(latest!!) else UpdateState.None
-        return newer
+        val newer = latest?.takeIf { isNewer(it.version, installedVersion(context)) }
+        _state.value = if (newer != null) UpdateState.Available(newer) else UpdateState.None
+        return newer != null
     }
 
     suspend fun install(context: Context) {

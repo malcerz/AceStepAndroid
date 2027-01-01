@@ -48,7 +48,7 @@ class ModelStore(context: Context) {
         val LM_LARGE = Spec("acestep-5Hz-lm-1.7B-Q8_0.gguf", "Kompozytor 1.7B", 1_975_837_568L, "726f99a82f050b32ebc5c5e36acaa9d7acd06bfe5e579a62b00e0d0d6d0b7ec6")
         val DIT = Spec("acestep-v15-turbo-Q8_0.gguf", "Synteza (DiT turbo)", 2_549_528_000L, "288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b")
         val DIT_XL = Spec("acestep-v15-xl-turbo-Q8_0.gguf", "Synteza (DiT XL turbo)", 5_305_828_736L, "4f1044fb646374fb5730e10f64325766883eb2fc02a643c1b403f2d61f39dc19")
-        val DIT_XL_SFT = Spec("acestep-v15-xl-sft-Q8_0.gguf", "Synteza (DiT XL SFT)", 1L, "TODO")
+        val DIT_XL_SFT = Spec("acestep-v15-xl-sft-Q8_0.gguf", "Synteza (DiT XL SFT)", 5_305_828_704L, "d7b06fadab214375ef5ebcfa44bf4a10489ea364b119f5b9ecbcd870408bdab9")
         val VAE = Spec("vae-BF16.gguf", "Dekoder dźwięku (VAE)", 337_420_928L, "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8")
 
         val ALL = listOf(TEXT_ENCODER, DIT, DIT_XL, DIT_XL_SFT, VAE, LM_SMALL, LM_LARGE, LM_4B)
