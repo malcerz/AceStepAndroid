@@ -28,16 +28,19 @@ jobs:
       - name: Pobierz modele
         run: |
           mkdir m && cd m
-          BASE=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/main
+          BASE=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a
           for f in Qwen3-Embedding-0.6B-Q8_0 acestep-5Hz-lm-0.6B-Q8_0 acestep-5Hz-lm-1.7B-Q8_0 acestep-v15-turbo-Q8_0 vae-BF16; do
-            curl -sI "$BASE/$f.gguf" | grep -iE '^(HTTP|x-linked|x-repo-commit|location)' | cut -c1-200
             curl -fsSL --retry 3 -o $f.gguf "$BASE/$f.gguf"
           done
           ls -l; sha256sum *.gguf
-      - name: Wygeneruj piosenkę z LM 0.6B
+      - name: Własny tekst, LM 0.6B
         run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06.wav
-      - name: Wygeneruj piosenkę z LM 1.7B
+      - name: Własny tekst, LM 1.7B
         run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17.wav
+      - name: Tryb z opisu, LM 0.6B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06-opis.wav simple
+      - name: Tryb z opisu, LM 1.7B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17-opis.wav simple
       - uses: actions/upload-artifact@v4
         with:
           name: probki-wav

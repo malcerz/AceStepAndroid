@@ -1,13 +1,14 @@
 // Test na komputerze z prawdziwymi modelami, które pobiera aplikacja:
 //  1. każdy tensor każdego GGUF ma typ, który backend Hexagon potrafi policzyć,
 //  2. cały potok tekst -> WAV działa i daje dźwięk, a nie ciszę ani NaN.
-// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav>
+// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav> [simple]
 
 #include <audiogen-cpp/acestep/engine.h>
 
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <string>
 
 #include "acestep/stage_placement.h"
 #include "wav_writer.h"
@@ -29,7 +30,7 @@ static bool npu_can_run(const char * path) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 6) return 2;
+    if (argc < 6) return 2;
     bool ok = true;
     for (int i = 1; i <= 4; ++i) ok = npu_can_run(argv[i]) && ok;
     if (!ok) return 1;
@@ -46,6 +47,13 @@ int main(int argc, char ** argv) {
         ace::GenerateParams p;
         p.caption        = "energetyczny polski rock, żeński wokal, gitary";
         p.lyrics         = "[Verse]\nJadę przez miasto, światła w oczach mam\nNoc jest otwarta, nie jestem sam";
+        // Domyślny tryb aplikacji: LM sam pisze tekst na podstawie krótkiego opisu.
+        const bool simple = argc > 6 && std::string(argv[6]) == "simple";
+        if (simple) {
+            p.simple_mode = true;
+            p.caption     = "pogodna piosenka o jeździe rowerem przez góry";
+            p.lyrics.clear();
+        }
         p.vocal_language = "pl";
         p.duration       = 10.0f;
         p.seed           = 42;
@@ -60,6 +68,8 @@ int main(int argc, char ** argv) {
         const double seconds = (double) r.pcm.size() / r.channels / r.sample_rate;
         printf("RESULT: %.2f s, rms %.4f, bpm %d, key '%s', lang '%s'\n", seconds, rms, r.metadata.bpm,
                r.metadata.keyscale.c_str(), r.metadata.vocal_language.c_str());
+        printf("CAPTION: %s\nLYRICS:\n%s\n", r.metadata.caption.c_str(), r.metadata.lyrics.c_str());
+        if (simple && r.metadata.lyrics.empty()) { printf("FAIL: LM nie napisał tekstu\n"); return 1; }
         write_wav16(argv[5], r.pcm, r.sample_rate, r.channels);
         if (seconds < 8.0 || rms < 0.01) { printf("FAIL: cisza lub za krótko\n"); return 1; }
     } catch (const std::exception & e) {

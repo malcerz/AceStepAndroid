@@ -1,0 +1,4 @@
+<paths>
+    <files-path name="songs" path="songs/" />
+    <files-path name="logs" path="logs/" />
+</paths>
