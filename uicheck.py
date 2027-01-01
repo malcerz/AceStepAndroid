@@ -17,14 +17,14 @@ def tap(t, last=False):
             b=list(map(int,m[-1 if last else 0])); sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}'); time.sleep(2); return True
         time.sleep(1)
     print('NIE ZNALEZIONO',t); return False
-print(a('install','-g','AceStepAndroid.apk')); a('root'); time.sleep(4)
+print(a('install','-g','AceStepAndroid.apk')); a('root'); time.sleep(4); sh('settings put global hide_error_dialogs 1'); sh('am crash com.google.android.apps.nexuslauncher'); tap('Close app')
 sh(f'am start -W -n {P}/.MainActivity'); time.sleep(8); shot('start')
 tap('Modele'); shot('modele')
 D=f'/data/data/{P}/files'
 sh(f'am force-stop {P}')
 for f in ['Qwen3-Embedding-0.6B-Q8_0','acestep-5Hz-lm-0.6B-Q8_0','acestep-v15-turbo-Q8_0','vae-BF16']: print(a('push',f'm/{f}.gguf',f'{D}/models/'))
 open('p.xml','w').write("""<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
-<map><string name="backend">CPU</string><boolean name="simple" value="false" /><int name="duration" value="10" />
+<map><string name="backend">CPU</string><boolean name="simple" value="false" /><boolean name="largeLm" value="false" /><int name="duration" value="10" />
 <string name="caption">energetic rock, female vocals, electric guitars</string><string name="lyrics">[Verse]\nJade przez miasto, swiatla w oczach mam</string></map>""")
 sh(f'mkdir -p /data/data/{P}/shared_prefs'); a('push','p.xml',f'/data/data/{P}/shared_prefs/settings.xml')
 sh(f'chown -R $(stat -c %u:%g /data/data/{P}/files) /data/data/{P}/files /data/data/{P}/shared_prefs; restorecon -R /data/data/{P}')
