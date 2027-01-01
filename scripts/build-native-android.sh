@@ -4,7 +4,13 @@
 # (zawiera NDK, Hexagon SDK i OpenCL SDK).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${ANDROID_NDK_ROOT:?}" "${HEXAGON_SDK_ROOT:?}" "${HEXAGON_TOOLS_ROOT:?}" "${OPENCL_SDK_ROOT:?}"
+: "${ANDROID_NDK_ROOT:?}" "${HEXAGON_SDK_ROOT:?}" "${HEXAGON_TOOLS_ROOT:?}"
+# Obraz v0.7 nie ustawia OPENCL_SDK_ROOT; szukamy nagłówków i biblioteki w /opt (także w sysroocie NDK).
+CL_H=$(find "${OPENCL_SDK_ROOT:-/opt}" -path '*CL/cl.h' -print -quit)
+CL_LIB=$(find "${OPENCL_SDK_ROOT:-/opt}" -name libOpenCL.so -path '*aarch64*' -print -quit)
+[ -n "$CL_LIB" ] || CL_LIB=$(find "${OPENCL_SDK_ROOT:-/opt}" -name libOpenCL.so -print -quit)
+echo "OpenCL: ${CL_H:-brak cl.h} ${CL_LIB:-brak libOpenCL.so}"
+if [ -z "$CL_H" ] || [ -z "$CL_LIB" ]; then env | sort; ls /opt /opt/*; exit 1; fi
 SRC=$PWD/native-src OUT=$PWD/native-out LIBS=$PWD/app/src/main/jniLibs/arm64-v8a
 ARCH="-march=armv8.7a+fp16+dotprod+i8mm"
 COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -19,7 +25,7 @@ cmake -S "$SRC/ggml-src/ggml" -B "$OUT/ggml" "${COMMON[@]}" \
   -DGGML_HEXAGON=ON -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT" \
   -DPREBUILT_LIB_DIR=android_aarch64 \
   -DGGML_OPENCL=ON -DGGML_OPENCL_EMBED_KERNELS=ON \
-  -DCMAKE_PREFIX_PATH="$OPENCL_SDK_ROOT" -DCMAKE_FIND_ROOT_PATH="$OPENCL_SDK_ROOT" \
+  -DOpenCL_INCLUDE_DIR="$(dirname "$(dirname "$CL_H")")" -DOpenCL_LIBRARY="$CL_LIB" \
   -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF \
   -DCMAKE_INSTALL_PREFIX="$OUT/install"
 cmake --build "$OUT/ggml"
