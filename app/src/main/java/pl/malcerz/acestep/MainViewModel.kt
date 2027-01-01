@@ -28,7 +28,7 @@ import pl.malcerz.acestep.engine.GenerationRequest
 
 data class Form(
     /** true: LM sam pisze tekst i aranżację na podstawie krótkiego opisu. */
-    val simple: Boolean = true,
+    val simple: Boolean = false,
     val instrumental: Boolean = false,
     val caption: String = "",
     val lyrics: String = "",
@@ -41,7 +41,7 @@ data class Form(
 
 data class Settings(
     val backend: Backend = Backend.NPU,
-    val largeLm: Boolean = false,
+    val largeLm: Boolean = true,
     val keepLoaded: Boolean = false,
 )
 
@@ -58,7 +58,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _form = MutableStateFlow(
         Form(
-            simple = prefs.getBoolean("simple", true),
+            simple = prefs.getBoolean("simple", false),
             instrumental = prefs.getBoolean("instrumental", false),
             caption = prefs.getString("caption", "").orEmpty(),
             lyrics = prefs.getString("lyrics", "").orEmpty(),
@@ -71,7 +71,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow(
         Settings(
             backend = Backend.entries.firstOrNull { it.name == prefs.getString("backend", null) } ?: Backend.NPU,
-            largeLm = prefs.getBoolean("largeLm", false),
+            largeLm = prefs.getBoolean("largeLm", true),
             keepLoaded = prefs.getBoolean("keepLoaded", false),
         ),
     )

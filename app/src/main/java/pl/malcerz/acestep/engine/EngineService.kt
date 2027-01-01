@@ -121,7 +121,7 @@ class EngineService : Service() {
                 }
             },
             onFailure = { e ->
-                send(Msg.FAILED, Bundle().apply { putString("error", e.message ?: e.toString()) })
+                send(Msg.FAILED, Bundle().apply { putString("error", readable(e)) })
             },
         )
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -198,6 +198,16 @@ class EngineService : Service() {
         loadedConfig = config
         currentBackendName = NativeEngine.backendName(created).decodeToString()
         return created
+    }
+
+    private fun readable(e: Throwable): String {
+        val raw = e.message ?: e.toString()
+        return if ("backend init failed" in raw) {
+            "Wybrany układ obliczeniowy nie uruchomił się na tym telefonie. Przyczyna jest w logu. " +
+                "Na karcie Modele możesz przełączyć się na inny."
+        } else {
+            raw
+        }
     }
 
     private fun report(stage: String, step: Int, total: Int) {
