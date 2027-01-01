@@ -10,7 +10,8 @@ Docelowy telefon: **Snapdragon 8 Gen 5 (SM8845, Hexagon v81), 16 GB RAM**, Andro
 |---|---|
 | Cały silnik na prawdziwych modelach (CPU, x86) | tak, w GitHub Actions |
 | Typy wag we wszystkich pięciu plikach pasują do NPU | tak, w GitHub Actions |
-| Interfejs, pobieranie bibliotek przez proces silnika, obsługa błędów | tak, w emulatorze |
+| Interfejs, proces silnika, obsługa awarii, zapis, odtwarzanie i eksport | tak, w emulatorze (zapis z podstawionym dźwiękiem) |
+| Pobieranie modeli w aplikacji i anulowanie generowania | jeszcze nie |
 | **Generowanie na NPU w telefonie z SM8845** | **jeszcze nie** |
 
 Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 Elite (Hexagon v79), z modelami trzymanymi w pamięci. Dla 8 Gen 5 nie ma jeszcze pomiaru.
