@@ -19,7 +19,7 @@ Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 El
 
 ## Instalacja
 
-1. Otwórz ostatni zielony przebieg [Build APK](../../actions/workflows/build.yml) i pobierz artefakt `AceStepAndroid-APK` (wymaga zalogowania na GitHubie, plik jest w ZIP-ie).
+1. Pobierz `AceStepAndroid.apk` z [najnowszego wydania](../../releases/latest).
 2. Zainstaluj APK i na karcie **Modele** zezwól na dostęp do wszystkich plików, a potem pobierz modele (5,6 GB, z mniejszym kompozytorem 4,4 GB). Trafiają do folderu `Modele/Music` w pamięci telefonu. Modele z wersji 0.1.0 aplikacja przeniesie tam bez ponownego pobierania.
 3. Na karcie **Twórz** opisz styl, wpisz tekst i dotknij **Generuj**.
 
@@ -28,6 +28,10 @@ Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 El
 - **Polskie teksty pisz samodzielnie.** W trybie „Z opisu” tekst układa model. W testach po polsku wychodził bełkot, po angielsku zdania były poprawne, ale luźno związane z tematem.
 - Utwór może wyjść do około 20 s dłuższy, niż ustawisz.
 - Opisy stylu po angielsku, np. `energetic rock, female vocals, electric guitars`.
+
+## Aktualizacje
+
+Po otwarciu aplikacja sprawdza najnowsze wydanie na GitHubie. Gdy jest nowsze, pokazuje kartę z przyciskiem **Zaktualizuj**. Ręcznie: **Modele → Sprawdź aktualizacje**.
 
 ## Modele w pamięci telefonu
 
@@ -62,6 +66,6 @@ docker run --rm -v "$PWD:/w" -w /w ghcr.io/snapdragon-toolchain/arm64-android:v0
 
 **Podpis:** dodaj sekrety `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` i `KEY_PASSWORD` (te same co w AndroidBrama). Bez nich build w Actions się nie uda. Zmiana klucza wymaga odinstalowania aplikacji, a to usuwa piosenki (modele zostają).
 
-**Wydanie:** wypchnięcie tagu `v*` tworzy Release z APK.
+**Wydanie:** podnieś `versionCode` i `versionName`, a potem wypchnij tag `v<versionName>`. Actions utworzy Release z APK, który aplikacja zaproponuje jako aktualizację.
 
 Licencje: silnik, ggml i wagi ACE-Step 1.5 są na MIT, Qwen3-Embedding na Apache 2.0.

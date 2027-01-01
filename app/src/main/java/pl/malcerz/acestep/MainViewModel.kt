@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,8 @@ import pl.malcerz.acestep.data.DownloadState
 import pl.malcerz.acestep.data.ModelStore
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
+import pl.malcerz.acestep.data.UpdateState
+import pl.malcerz.acestep.data.Updater
 import pl.malcerz.acestep.engine.Backend
 import pl.malcerz.acestep.engine.EngineClient
 import pl.malcerz.acestep.engine.EngineService
@@ -55,6 +58,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val engine: StateFlow<EngineState> = client.state
     val download: StateFlow<DownloadState> = DownloadService.state
+    val update: StateFlow<UpdateState> = Updater.state
+    val version: String = Updater.installedVersion(app)
 
     private val _form = MutableStateFlow(
         Form(
@@ -204,6 +209,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteModel(spec: ModelStore.Spec) {
         models.delete(spec)
         refreshModels()
+    }
+
+    /** Ciche sprawdzenie po otwarciu aplikacji; [manual] pokazuje też brak nowości i błędy. */
+    fun checkUpdate(manual: Boolean) {
+        viewModelScope.launch {
+            try {
+                val found = Updater.check(getApplication(), force = manual)
+                if (manual && !found) show("Masz najnowszą wersję ($version).")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) show("Nie udało się sprawdzić aktualizacji: ${e.message}")
+            }
+        }
+    }
+
+    fun installUpdate() {
+        // Instalacja zamyka aplikację razem z procesem silnika.
+        if (engine.value is EngineState.Running) return show("Poczekaj, aż skończy się generowanie.")
+        if (download.value is DownloadState.Running) return show("Poczekaj, aż skończy się praca na modelach, albo ją wstrzymaj.")
+        viewModelScope.launch { Updater.install(getApplication()) }
     }
 
     fun togglePlay(song: Song) {

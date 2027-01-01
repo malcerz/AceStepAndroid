@@ -193,6 +193,9 @@ fun ModelsScreen(vm: MainViewModel) {
             onClick = { scope.launch { log = vm.readLog().ifBlank { "Log jest pusty. Pojawi się po pierwszym generowaniu." } } },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Pokaż log silnika") }
+        OutlinedButton(onClick = { vm.checkUpdate(manual = true) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Sprawdź aktualizacje (masz ${vm.version})")
+        }
     }
 
     log?.let { text ->
