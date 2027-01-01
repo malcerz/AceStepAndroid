@@ -12,7 +12,7 @@ CL_LIB=$(find "${OPENCL_SDK_ROOT:-/opt}" -name libOpenCL.so -path '*aarch64*' -p
 echo "OpenCL: ${CL_H:-brak cl.h} ${CL_LIB:-brak libOpenCL.so}"
 if [ -z "$CL_H" ] || [ -z "$CL_LIB" ]; then env | sort; ls /opt /opt/*; exit 1; fi
 SRC=$PWD/native-src OUT=$PWD/native-out LIBS=$PWD/app/src/main/jniLibs/arm64-v8a
-ARCH="-march=armv8.7a+fp16+dotprod+i8mm"
+ARCH="-march=armv8-a"
 COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake"
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31)
