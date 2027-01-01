@@ -18,7 +18,7 @@ COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31)
 GGML_FLAGS="$ARCH -fvectorize -ffp-model=fast -fno-finite-math-only -D_GNU_SOURCE"
 
-cmake -S "$SRC/ggml-src/ggml" -B "$OUT/ggml" "${COMMON[@]}" \
+cmake -S "$SRC/ggml-src" -B "$OUT/ggml" "${COMMON[@]}" \
   -DCMAKE_C_FLAGS="$GGML_FLAGS" -DCMAKE_CXX_FLAGS="$GGML_FLAGS" \
   -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF \
   -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF \
@@ -41,6 +41,6 @@ cp "$OUT/app/libacestep_jni.so" "$LIBS/"
 find "$OUT/install" -name '*.so' -exec cp -L {} "$LIBS/" \;
 ls -l "$LIBS"
 # Bez którejkolwiek z tych bibliotek aplikacja nie ruszy na NPU.
-for f in acestep_jni ggml ggml-base qvac-ggml-cpu qvac-ggml-hexagon qvac-ggml-opencl ggml-htp-v81; do
+for f in acestep_jni qvac-speech-ggml qvac-speech-ggml-base qvac-speech-ggml-cpu qvac-speech-ggml-hexagon qvac-speech-ggml-opencl ggml-htp-v81; do
   test -s "$LIBS/lib$f.so" || { echo "Brak lib$f.so" >&2; exit 1; }
 done

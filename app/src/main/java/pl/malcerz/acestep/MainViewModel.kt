@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,8 +19,12 @@ import kotlinx.coroutines.withContext
 import pl.malcerz.acestep.data.DownloadService
 import pl.malcerz.acestep.data.DownloadState
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.Ram
+import pl.malcerz.acestep.data.RamPeak
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
+import pl.malcerz.acestep.data.UpdateState
+import pl.malcerz.acestep.data.Updater
 import pl.malcerz.acestep.engine.Backend
 import pl.malcerz.acestep.engine.EngineClient
 import pl.malcerz.acestep.engine.EngineService
@@ -42,6 +47,7 @@ data class Form(
 data class Settings(
     val backend: Backend = Backend.NPU,
     val largeLm: Boolean = true,
+    val xlDit: Boolean = false,
     val keepLoaded: Boolean = false,
 )
 
@@ -55,6 +61,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val engine: StateFlow<EngineState> = client.state
     val download: StateFlow<DownloadState> = DownloadService.state
+    val update: StateFlow<UpdateState> = Updater.state
+    val version: String = Updater.installedVersion(app)
 
     private val _form = MutableStateFlow(
         Form(
@@ -72,6 +80,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Settings(
             backend = Backend.entries.firstOrNull { it.name == prefs.getString("backend", null) } ?: Backend.NPU,
             largeLm = prefs.getBoolean("largeLm", true),
+            xlDit = prefs.getBoolean("xlDit", false),
             keepLoaded = prefs.getBoolean("keepLoaded", false),
         ),
     )
@@ -83,6 +92,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _readyModels = MutableStateFlow<Set<String>>(emptySet())
     val readyModels: StateFlow<Set<String>> = _readyModels
 
+    /** Modele z wersji 0.1.0 czekające na przeniesienie do Modele/Music. */
+    private val _legacyModels = MutableStateFlow<Set<String>>(emptySet())
+    val legacyModels: StateFlow<Set<String>> = _legacyModels
+
+    private val _storageAccess = MutableStateFlow(models.hasAccess())
+    val storageAccess: StateFlow<Boolean> = _storageAccess
+
     private val _playback = MutableStateFlow<Playback?>(null)
     val playback: StateFlow<Playback?> = _playback
 
@@ -93,6 +109,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _startedAt = MutableStateFlow(0L)
     val startedAt: StateFlow<Long> = _startedAt
 
+    private val _ram = MutableStateFlow(Ram.read(app))
+    val ram: StateFlow<Ram> = _ram
+
+    /** Pomiar bieżącego albo ostatniego generowania. */
+    private val _ramPeak = MutableStateFlow<RamPeak?>(null)
+    val ramPeak: StateFlow<RamPeak?> = _ramPeak
+
     private var player: MediaPlayer? = null
 
     init {
@@ -102,12 +125,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var wasRunning = false
             engine.collect { state ->
                 val running = state is EngineState.Running
-                if (running && !wasRunning) _startedAt.value = SystemClock.elapsedRealtime()
+                if (running && !wasRunning) {
+                    _startedAt.value = SystemClock.elapsedRealtime()
+                    _ramPeak.value = RamPeak.from(Ram.read(app))
+                }
                 wasRunning = running
                 if (!running) refreshSongs()
             }
         }
         viewModelScope.launch { download.collect { if (it !is DownloadState.Running) refreshModels() } }
+        viewModelScope.launch {
+            while (true) {
+                val now = Ram.read(app)
+                _ram.value = now
+                if (engine.value is EngineState.Running) _ramPeak.update { it?.with(now) }
+                delay(1000)
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 delay(250)
@@ -127,7 +161,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { _songs.value = withContext(Dispatchers.IO) { songStore.list() } }
     }
 
-    private fun refreshModels() {
+    /** Także po powrocie z ustawień systemowych albo menedżera plików. */
+    fun refreshModels() {
+        _storageAccess.value = models.hasAccess()
+        _legacyModels.value = ModelStore.ALL.filter(models::isLegacy).map { it.fileName }.toSet()
         _readyModels.value = ModelStore.ALL.filter(models::isReady).map { it.fileName }.toSet()
     }
 
@@ -151,6 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit {
             putString("backend", s.backend.name)
             putBoolean("largeLm", s.largeLm)
+            putBoolean("xlDit", s.xlDit)
             putBoolean("keepLoaded", s.keepLoaded)
         }
         if (before.keepLoaded && s != before) client.release()
@@ -162,7 +200,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (f.caption.isBlank()) return show("Opisz najpierw, jaka ma być muzyka.")
         val ownLyrics = !f.simple && !f.instrumental
         if (ownLyrics && f.lyrics.isBlank()) return show("Wpisz tekst piosenki albo włącz tryb instrumentalny.")
-        if (models.missing(s.largeLm).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
+        if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
+        if (models.missing(s.largeLm, s.xlDit).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
         stopPlayback()
         client.generate(
             GenerationRequest(
@@ -180,6 +219,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 simpleMode = f.simple,
                 backend = s.backend,
                 largeLm = s.largeLm,
+                xlDit = s.xlDit,
                 keepLoaded = s.keepLoaded,
             ),
         )
@@ -188,11 +228,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancel() = client.cancel()
     fun dismissEngine() = client.dismiss()
 
-    fun startDownload() = DownloadService.start(getApplication(), _settings.value.largeLm)
+    fun startDownload() = _settings.value.let { DownloadService.start(getApplication(), it.largeLm, it.xlDit) }
     fun stopDownload() = DownloadService.stop(getApplication())
     fun deleteModel(spec: ModelStore.Spec) {
         models.delete(spec)
         refreshModels()
+    }
+
+    /** Ciche sprawdzenie po otwarciu aplikacji; [manual] pokazuje też brak nowości i błędy. */
+    fun checkUpdate(manual: Boolean) {
+        viewModelScope.launch {
+            try {
+                val found = Updater.check(getApplication(), force = manual)
+                if (manual && !found) show("Masz najnowszą wersję ($version).")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) show("Nie udało się sprawdzić aktualizacji: ${e.message}")
+            }
+        }
+    }
+
+    fun installUpdate() {
+        // Instalacja zamyka aplikację razem z procesem silnika.
+        if (engine.value is EngineState.Running) return show("Poczekaj, aż skończy się generowanie.")
+        if (download.value is DownloadState.Running) return show("Poczekaj, aż skończy się praca na modelach, albo ją wstrzymaj.")
+        viewModelScope.launch { Updater.install(getApplication()) }
     }
 
     fun togglePlay(song: Song) {

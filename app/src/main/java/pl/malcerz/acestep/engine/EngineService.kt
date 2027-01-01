@@ -24,6 +24,8 @@ import pl.malcerz.acestep.MainActivity
 import pl.malcerz.acestep.Notifications
 import pl.malcerz.acestep.R
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.Ram
+import pl.malcerz.acestep.data.RamPeak
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
 import java.io.File
@@ -130,6 +132,43 @@ class EngineService : Service() {
     }
 
     private fun generate(r: GenerationRequest): Song? {
+        val monitor = RamMonitor()
+        try {
+            return generate(r, monitor)
+        } finally {
+            val ram = monitor.stop()
+            runCatching {
+                logFile(this).appendText(
+                    "[app] RAM telefonu: start ${ram.startBytes shr 20} MB, szczyt ${ram.peakBytes shr 20} MB " +
+                        "z ${ram.totalBytes shr 20} MB (przyrost ${ram.growthBytes shr 20} MB)\n",
+                )
+            }
+        }
+    }
+
+    /** Mierzy też wtedy, gdy interfejs jest zamknięty. */
+    private inner class RamMonitor {
+        @Volatile
+        var peak = RamPeak.from(Ram.read(this@EngineService))
+            private set
+        private val thread = Thread({
+            try {
+                while (true) {
+                    Thread.sleep(500)
+                    peak = peak.with(Ram.read(this@EngineService))
+                }
+            } catch (_: InterruptedException) {
+                // Koniec pomiaru.
+            }
+        }, "ram-monitor").apply { start() }
+
+        fun stop(): RamPeak {
+            thread.interrupt()
+            return peak
+        }
+    }
+
+    private fun generate(r: GenerationRequest, monitor: RamMonitor): Song? {
         val started = SystemClock.elapsedRealtime()
         val engine = prepareEngine(r)
         if (cancelRequested) return null
@@ -166,6 +205,9 @@ class EngineService : Service() {
                 backend = currentBackendName,
                 generationSeconds = ((SystemClock.elapsedRealtime() - started) / 1000).toInt(),
                 createdAt = System.currentTimeMillis(),
+                models = (if (r.xlDit) "DiT XL" else "DiT") + ", kompozytor " + (if (r.largeLm) "1.7B" else "0.6B"),
+                ramPeakBytes = monitor.peak.peakBytes,
+                ramGrowthBytes = monitor.peak.growthBytes,
             )
             songs.save(song, partial)
             return song
@@ -175,7 +217,7 @@ class EngineService : Service() {
     }
 
     private fun prepareEngine(r: GenerationRequest): Long {
-        val config = "${r.backend}/${r.largeLm}/${r.keepLoaded}"
+        val config = "${r.backend}/${r.largeLm}/${r.xlDit}/${r.keepLoaded}"
         if (handle != 0L && config == loadedConfig) return handle
         synchronized(handleLock) {
             if (handle != 0L) NativeEngine.destroy(handle)
@@ -188,7 +230,7 @@ class EngineService : Service() {
         val created = NativeEngine.create(
             path(ModelStore.TEXT_ENCODER),
             path(if (r.largeLm) ModelStore.LM_LARGE else ModelStore.LM_SMALL),
-            path(ModelStore.DIT),
+            path(if (r.xlDit) ModelStore.DIT_XL else ModelStore.DIT),
             path(ModelStore.VAE),
             applicationInfo.nativeLibraryDir.encodeToByteArray(),
             r.backend.id.encodeToByteArray(),

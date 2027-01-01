@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import pl.malcerz.acestep.MainViewModel
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.formatBytes
 import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
 import kotlin.math.roundToInt
@@ -73,7 +74,7 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
     val engine by vm.engine.collectAsStateWithLifecycle()
     val ready by vm.readyModels.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val modelsReady = ModelStore.required(settings.largeLm).all { it.fileName in ready }
+    val modelsReady = ModelStore.required(settings.largeLm, settings.xlDit).all { it.fileName in ready }
     var advanced by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -210,6 +211,13 @@ private fun ProgressCard(state: EngineState.Running, vm: MainViewModel) {
             } else {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
+            val ram by vm.ram.collectAsStateWithLifecycle()
+            val peak by vm.ramPeak.collectAsStateWithLifecycle()
+            Text(
+                "RAM: ${formatBytes(ram.usedBytes)} z ${formatBytes(ram.totalBytes)}" +
+                    (peak?.let { ", szczyt ${formatBytes(it.peakBytes)}" } ?: ""),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             OutlinedButton(
                 onClick = { cancelling = true; vm.cancel() },
                 enabled = !cancelling,

@@ -12,12 +12,12 @@ android {
         // uses-native-library (dostęp do libcdsprpc.so, czyli do NPU) działa od Androida 12.
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 4
+        versionName = "0.3.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
-    // Podpis z sekretów GitHub Actions (te same nazwy co w AndroidBrama); bez nich klucz debug.
+    // Podpis z sekretów GitHub Actions (te same nazwy co w AndroidBrama); lokalnie, bez nich, klucz debug.
     val keystorePath = System.getenv("KEYSTORE_FILE")
     val hasSigningKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
     if (hasSigningKey) {

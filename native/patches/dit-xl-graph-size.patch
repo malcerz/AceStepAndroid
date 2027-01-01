@@ -1,0 +1,32 @@
+diff --git a/engines/audiogen/src/acestep/dit_ggml.cpp b/engines/audiogen/src/acestep/dit_ggml.cpp
+index 7339eea..c9ef47a 100644
+--- a/engines/audiogen/src/acestep/dit_ggml.cpp
++++ b/engines/audiogen/src/acestep/dit_ggml.cpp
+@@ -41,6 +41,9 @@ static DitBackendOwner make_dit_cpu_fallback(ggml_backend_t backend, int n_threa
+     return cpu;
+ }
+ 
++// A fixed 2048 descriptors fit the 24-layer 2B DiT but overflow on the 32-layer XL.
++static size_t dit_graph_tensors(const DitConfig & c) { return 512 + (size_t) 128 * c.n_layers; }
++
+ static bool initialize_dit_allocator(DitGraphAllocator & allocator, ggml_backend_t backend,
+                                      ggml_backend_t cpu, size_t nodes) {
+     const bool xdna = backend_name_is_xdna(backend_reg_name(backend));
+@@ -849,7 +852,7 @@ bool dit_model_forward(DitModel * m, const DitForwardInputs & in, std::vector<fl
+         if (!measure_compute) gc.release();
+ 
+         const size_t nodes = (size_t) 8192;
+-        ggml_init_params gp{ ggml_tensor_overhead() * 2048 + ggml_graph_overhead_custom(nodes, false), nullptr, true };
++        ggml_init_params gp{ ggml_tensor_overhead() * dit_graph_tensors(c) + ggml_graph_overhead_custom(nodes, false), nullptr, true };
+         ctx = ggml_init(gp);
+ 
+         input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, c.in_channels, T, N);
+@@ -1066,7 +1069,7 @@ bool dit_probe_cross_attention(DitModel *                            m,
+     const float timestep = 1.0f / (float) in.num_steps;
+ 
+     const size_t     nodes = (size_t) 8192;
+-    ggml_init_params gp{ ggml_tensor_overhead() * 2048 + ggml_graph_overhead_custom(nodes, false), nullptr, true };
++    ggml_init_params gp{ ggml_tensor_overhead() * dit_graph_tensors(c) + ggml_graph_overhead_custom(nodes, false), nullptr, true };
+     ggml_context *   ctx = ggml_init(gp);
+     if (!ctx) return false;
+ 

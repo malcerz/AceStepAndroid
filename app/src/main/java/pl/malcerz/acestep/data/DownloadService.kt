@@ -39,7 +39,7 @@ sealed interface DownloadState {
     data class Failed(val message: String) : DownloadState
 }
 
-/** Pobiera brakujące modele z wznawianiem i sprawdza SHA-256. */
+/** Przenosi modele z wersji 0.1.0, pobiera brakujące z wznawianiem i sprawdza SHA-256. */
 class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
@@ -52,12 +52,13 @@ class DownloadService : Service() {
         )
         if (job?.isActive == true) return START_NOT_STICKY
         val largeLm = intent?.getBooleanExtra(EXTRA_LARGE, false) ?: false
+        val xlDit = intent?.getBooleanExtra(EXTRA_XL, false) ?: false
         job = scope.launch {
             val lock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AceStep:download")
             lock.acquire(6 * 60 * 60 * 1000L)
             try {
-                withContext(Dispatchers.IO) { downloadAll(largeLm) }
+                withContext(Dispatchers.IO) { downloadAll(largeLm, xlDit) }
                 _state.value = DownloadState.Idle
             } catch (e: CancellationException) {
                 _state.value = DownloadState.Idle
@@ -85,17 +86,23 @@ class DownloadService : Service() {
         stopSelf()
     }
 
-    private suspend fun downloadAll(largeLm: Boolean) {
+    private suspend fun downloadAll(largeLm: Boolean, xlDit: Boolean) {
         val store = ModelStore(this)
-        val missing = store.missing(largeLm)
+        if (!store.hasAccess()) throw IOException("Brak dostępu do plików. Zezwól na niego na karcie Modele.")
+        if (!store.dir.isDirectory && !store.dir.mkdirs()) throw IOException("Nie można utworzyć folderu ${ModelStore.FOLDER}.")
+        // Najpierw przenoszenie: każde zwalnia tyle, ile zajęło, zanim zacznie się pobieranie.
+        val moved = ModelStore.ALL.filter(store::isLegacy)
+        val missing = moved + store.missing(largeLm, xlDit).filterNot { it in moved }
         val total = missing.sumOf { it.bytes }
-        val needed = total - missing.sumOf { store.partial(it).length() }
+        val download = missing.filterNot { it in moved }
+        val needed = (moved.maxOfOrNull { it.bytes } ?: 0L) + download.sumOf { it.bytes - store.partial(it).length() }
         if (store.dir.usableSpace < needed + RESERVE_BYTES) {
             throw IOException("Za mało miejsca: potrzeba jeszcze ${formatBytes(needed + RESERVE_BYTES)}.")
         }
         var before = 0L
         for (spec in missing) {
             val part = store.partial(spec)
+            if (spec in moved) copy(store.legacy(spec), part) { publish("Przenoszenie: ${spec.label}", before + it, total, false) }
             var failures = 0
             while (part.length() != spec.bytes) {
                 val sizeBefore = part.length()
@@ -111,10 +118,32 @@ class DownloadService : Service() {
             publish(spec.label, before + spec.bytes, total, true)
             if (sha256(part) != spec.sha256) {
                 part.delete()
+                store.legacy(spec).delete()
                 throw IOException("${spec.label}: zła suma kontrolna. Spróbuj pobrać ponownie.")
             }
             if (!part.renameTo(store.file(spec))) throw IOException("Nie można zapisać ${spec.fileName}")
+            store.legacy(spec).delete()
             before += spec.bytes
+        }
+        store.cleanLegacy()
+    }
+
+    /** Pamięć prywatna i wspólna to różne systemy plików, więc renameTo() tu nie działa. */
+    private suspend fun copy(from: File, to: File, onBytes: (Long) -> Unit) {
+        var written = 0L
+        from.inputStream().use { input ->
+            FileOutputStream(to).use { out ->
+                val buffer = ByteArray(1 shl 20)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    written += n
+                    onBytes(written)
+                }
+                out.fd.sync()
+            }
         }
     }
 
@@ -192,16 +221,17 @@ class DownloadService : Service() {
 
     companion object {
         private const val EXTRA_LARGE = "largeLm"
+        private const val EXTRA_XL = "xlDit"
         private const val MAX_FAILURES = 5
         private const val RESERVE_BYTES = 500_000_000L
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state
 
-        fun start(context: Context, largeLm: Boolean) {
+        fun start(context: Context, largeLm: Boolean, xlDit: Boolean) {
             _state.value = DownloadState.Running("Łączenie", 0, 0, false)
             ContextCompat.startForegroundService(
-                context, Intent(context, DownloadService::class.java).putExtra(EXTRA_LARGE, largeLm),
+                context, Intent(context, DownloadService::class.java).putExtra(EXTRA_LARGE, largeLm).putExtra(EXTRA_XL, xlDit),
             )
         }
 
