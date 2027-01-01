@@ -29,9 +29,9 @@ open('p.xml','w').write("""<?xml version='1.0' encoding='utf-8' standalone='yes'
 sh(f'mkdir -p /data/data/{P}/shared_prefs'); a('push','p.xml',f'/data/data/{P}/shared_prefs/settings.xml')
 sh(f'chown -R $(stat -c %u:%g /data/data/{P}/files) /data/data/{P}/files /data/data/{P}/shared_prefs; restorecon -R /data/data/{P}')
 sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6)
-tap('Generuj'); time.sleep(20); shot('postep')
+tap('Generuj'); time.sleep(9); shot('postep')
 t=time.time()
-while time.time()-t<2700:
+while time.time()-t<120:
     time.sleep(15)
     if '.json' in sh(f'ls {D}/songs') or 'pl.malcerz.acestep:engine' not in sh('ps -A -o NAME'): break
 print('CZAS',int(time.time()-t)); time.sleep(3); shot('po')
@@ -39,5 +39,6 @@ print('PLIKI',sh(f'ls -l {D}/songs; cat {D}/songs/*.json'))
 if tap('Odtwórz'): shot('gra')
 if tap('Więcej'): tap('Zapisz w Muzyce'); time.sleep(2); shot('zapis'); print('MUZYKA',sh('ls -l /sdcard/Music/AceStep'))
 tap('Piosenki'); tap('Więcej'); tap('Tekst i szczegóły'); shot('szczegoly')
+tap('Zamknij'); tap('Twórz'); tap('Z opisu'); shot('opis'); tap('Generuj'); time.sleep(6); tap('Anuluj'); time.sleep(14); shot('anulowane')
 print('ENGINELOG\n'+sh(f'grep -v searching {D}/logs/engine.log')[-7000:])
 print('CRASH\n'+a('logcat','-d','-b','crash')[-6000:])

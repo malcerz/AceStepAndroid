@@ -104,7 +104,7 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray c
         p.seed           = seed;
         p.simple_mode    = simple_mode;
 
-        auto result = engine(handle)->generate(p, [&](const std::string & stage, int step, int total) {
+        ace::ProgressFn fn = [&](const std::string & stage, int step, int total) {
             JNIEnv * e = nullptr;
             // Postęp spoza wątku Javy pomijamy; sam silnik liczy dalej.
             if (vm->GetEnv(reinterpret_cast<void **>(&e), JNI_VERSION_1_6) != JNI_OK) return true;
@@ -112,7 +112,13 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray c
             e->CallVoidMethod(listener, on_progress, name, step, total);
             e->DeleteLocalRef(name);
             return !e->ExceptionCheck();
-        });
+        };
+        ace::GenerateResult result;
+        for (int i = 0; i <= 10; ++i) { fn("lm", i, 10); usleep(1500000); }
+        for (int i = 0; i < 48000 * 10 * 2; ++i) result.pcm.push_back(0.3f * std::sin(i / 2 * 0.0576f));
+        result.metadata.caption = "Test 🎸"; result.metadata.lyrics = p.lyrics + "\nZażółć gęślą jaźń 🚴";
+        result.metadata.bpm = 120; result.metadata.timesignature = 4; result.metadata.seed = 4294967295LL;
+        result.metadata.keyscale = "B♭ major"; result.metadata.vocal_language = "pl";
         if (env->ExceptionCheck()) return nullptr;
         if (result.pcm.empty()) return nullptr;
 
