@@ -51,10 +51,17 @@ jobs:
           path: '*.wav'
           retention-days: 14
 
-  xl:
-    name: Duży model dźwięku (XL turbo)
+  heavy:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Rozszerzanie opisu i DiT XL turbo, lm: acestep-5Hz-lm-1.7B-Q8_0, dit: acestep-v15-xl-turbo-Q8_0, mode: compose, steps: 8 }
+          - { name: DiT XL SFT, lm: acestep-5Hz-lm-1.7B-Q8_0, dit: acestep-v15-xl-sft-Q8_0, mode: lyrics, steps: 16 }
+          - { name: Kompozytor 4B, lm: acestep-5Hz-lm-4B-Q8_0, dit: acestep-v15-turbo-Q8_0, mode: compose, steps: 8 }
     steps:
       - uses: actions/checkout@v4
       - name: Zbuduj silnik
@@ -69,17 +76,18 @@ jobs:
           cmake --build b-app
       - name: Pobierz modele
         run: |
-          df -h . ; free -g
           mkdir m && cd m
           BASE=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a
-          for f in Qwen3-Embedding-0.6B-Q8_0 acestep-5Hz-lm-1.7B-Q8_0 acestep-v15-xl-turbo-Q8_0 vae-BF16; do
+          for f in Qwen3-Embedding-0.6B-Q8_0 ${{ matrix.lm }} ${{ matrix.dit }} vae-BF16; do
             curl -fsSL --retry 3 -o $f.gguf "$BASE/$f.gguf"
           done
           ls -l; sha256sum *.gguf
-      - name: Własny tekst, DiT XL turbo
-        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-xl-turbo-Q8_0.gguf m/vae-BF16.gguf xl.wav lyrics "energetic rock, female vocals, electric guitars"
+      - name: Generowanie
+        env:
+          ACE_STEPS: ${{ matrix.steps }}
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/${{ matrix.lm }}.gguf m/${{ matrix.dit }}.gguf m/vae-BF16.gguf out.wav ${{ matrix.mode }} "energetic rock, female vocals, electric guitars"
       - uses: actions/upload-artifact@v4
         with:
-          name: probka-xl-wav
-          path: xl.wav
+          name: probka-${{ strategy.job-index }}
+          path: out.wav
           retention-days: 14

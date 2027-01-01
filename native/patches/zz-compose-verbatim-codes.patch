@@ -1,0 +1,169 @@
+diff --git a/engines/audiogen/include/audiogen-cpp/acestep/engine.h b/engines/audiogen/include/audiogen-cpp/acestep/engine.h
+index 4d5eef3..af95db7 100644
+--- a/engines/audiogen/include/audiogen-cpp/acestep/engine.h
++++ b/engines/audiogen/include/audiogen-cpp/acestep/engine.h
+@@ -141,6 +141,11 @@ struct GenerateParams {
+     int         lm_top_k       = 0;      // 0 = disabled (top_p only)
+     float       lm_cfg_scale   = 2.0f;   // classifier-free guidance for codes
+     bool        lm_phase1      = true;   // auto-fill missing metadata (FSM CoT)
++    // Let Phase 1 rewrite `caption` (Python: use_cot_caption). False keeps the
++    // caller's caption verbatim; only missing metadata is filled in.
++    bool        cot_caption    = true;
++    // With an empty vocal_language, let the LM pick it instead of assuming "en".
++    bool        detect_language = false;
+     // Percentile loudness normalization on the generation output PCM (the
+     // acestep.cpp export behavior): the 99.999th-percentile sample scales to
+     // 1.0 and the tail above it hard-clips, maximizing perceived loudness.
+@@ -239,6 +244,7 @@ struct GenerateMetadata {
+     int         timesignature = 0;
+     long long   seed = 0;
+     int         n_codes = 0;
++    std::vector<int> audio_codes;    // LM codes the song was built from
+     // Filled when GenerateParams::generate_lrc is set: LRC-formatted lyric
+     // timestamps and the alignment confidence score in [0, 1].
+     std::string lrc;
+@@ -257,6 +263,18 @@ struct GenerateResult {
+     GenerateMetadata   metadata;
+ };
+ 
++// LM-written request fields; nothing is synthesized.
++struct ComposeResult {
++    bool        cancelled = false;
++    std::string caption;
++    std::string lyrics;
++    std::string keyscale;
++    std::string vocal_language;
++    std::string timesignature;
++    int         bpm      = 0;
++    float       duration = 0.0f;
++};
++
+ // Reverse pipeline (audio understanding): audio in, musical description out.
+ struct UnderstandParams {
+     // Required: normalized interleaved stereo PCM at 48 kHz, [t*2 + ch].
+@@ -305,6 +323,11 @@ public:
+     // Generate music from a text prompt. Empty pcm on cancellation.
+     GenerateResult generate(const GenerateParams & params, const ProgressFn & progress = {}) const;
+ 
++    // Run only the LM text pass. simple_mode composes a full request from a
++    // short query (Python: create_sample); otherwise caption and lyrics are
++    // rewritten (Python: format_sample). Set metadata fields are kept.
++    ComposeResult compose(const GenerateParams & params, const ProgressFn & progress = {}) const;
++
+     // Describe audio: VAE-encode it, FSQ-tokenize the latents, and let the LM
+     // report metadata, caption, and the recovered codes. Stages report as
+     // "source" (VAE encode), "tok", and "understand" (LM decode, unknown
+diff --git a/engines/audiogen/src/acestep/engine.cpp b/engines/audiogen/src/acestep/engine.cpp
+index a2df94d..de9275f 100644
+--- a/engines/audiogen/src/acestep/engine.cpp
++++ b/engines/audiogen/src/acestep/engine.cpp
+@@ -647,6 +647,7 @@ struct GenerationState {
+     AcePrompt prompt;
+     GenerationConditioning conditioning;
+     std::vector<float> context_latents;
++    std::vector<int> audio_codes;
+     int code_frames = 0;
+     int latent_frames = 0;
+     bool low_memory = false;
+@@ -705,6 +706,10 @@ static GenerationState make_generation_state(const GenerateParams & params, bool
+         state.original_caption = params.caption;
+     }
+     state.prompt = make_prompt(params, state.language);
++    if (params.detect_language && params.vocal_language.empty()) {
++        state.prompt.vocal_language.clear();
++        state.language = EDIT_VOCAL_LANGUAGE;
++    }
+     state.low_memory = !keep_stages;
+     return state;
+ }
+@@ -752,7 +757,8 @@ static LmSampleParams make_lm_sample_params(const GenerateParams & params, long
+ 
+ static bool needs_lm_phase_one(const GenerateParams & params, const AcePrompt & prompt) {
+     if (params.simple_mode || params.rewrite_query) return true;
+-    return params.lm_phase1 && !has_complete_metadata(prompt);
++    return params.lm_phase1 && (!has_complete_metadata(prompt) ||
++                                (params.detect_language && prompt.vocal_language.empty()));
+ }
+ 
+ // Fields the LM expansion (Inspire or Format) left empty must never stay
+@@ -776,8 +782,11 @@ static bool run_lm_phase_one(EngineImpl & engine, const GenerateParams & params,
+     const LmPhase1Mode mode = params.simple_mode  ? LmPhase1Mode::Inspire
+                               : params.rewrite_query ? LmPhase1Mode::Format
+                                                      : LmPhase1Mode::Auto;
+-    if (lm_generate_phase1(engine.lm, engine.bpe_lm, state.prompt, phase_one, true, true, mode)) {
++    if (lm_generate_phase1(engine.lm, engine.bpe_lm, state.prompt, phase_one, true,
++                           params.cot_caption || params.simple_mode || params.rewrite_query, mode)) {
+         if (params.simple_mode || params.rewrite_query) finalize_lm_expanded_prompt(state);
++        if (params.detect_language && !state.prompt.vocal_language.empty())
++            state.language = state.prompt.vocal_language;
+         return true;
+     }
+     if (engine.cancel_flag.load()) return false;
+@@ -896,6 +905,7 @@ static bool prepare_context_latents(EngineImpl & engine, const GenerateParams &
+     std::vector<int> codes;
+     if (!run_lm_stage(engine, params, state, report, dump, timing, codes)) return false;
+     run_detokenizer_stage(engine, codes, state, dump, timing);
++    state.audio_codes = std::move(codes);
+     return true;
+ }
+ 
+@@ -2028,6 +2038,7 @@ static void populate_metadata(const GenerationState & state, GenerateResult & re
+         state.prompt.timesignature.empty() ? 0 : atoi(state.prompt.timesignature.c_str());
+     result.metadata.seed = state.seed;
+     result.metadata.n_codes = state.code_frames;
++    result.metadata.audio_codes = state.audio_codes;
+     result.metadata.quality_score = state.quality_score;
+     result.metadata.quality_report = state.quality_report;
+ }
+@@ -2087,6 +2098,51 @@ GenerateResult Engine::generate(const GenerateParams & params, const ProgressFn
+     return result;
+ }
+ 
++ComposeResult Engine::compose(const GenerateParams & params, const ProgressFn & progress) const {
++    Impl & engine = *impl_;
++    CancellationScope cancellation_scope(engine.cancel_flag);
++
++    const StageReporter report = [&](const char * stage, int step, int total) {
++        if (progress && !progress(stage, step, total)) {
++            engine.cancel_flag.store(true);
++            return false;
++        }
++        return !engine.cancel_flag.load();
++    };
++
++    // Format mode accepts any mix of inputs, like the reference implementation.
++    GenerateParams request = params;
++    request.rewrite_query   = false;
++    request.detect_language = true;
++    if (!request.simple_mode) {
++        if (request.caption.empty()) request.caption = "NO USER INPUT";
++        if (request.lyrics.empty()) request.lyrics = INSTRUMENTAL_LYRICS;
++    }
++
++    ComposeResult result;
++    GenerationState state = make_generation_state(request, engine.keep_stages);
++    result.cancelled = !report("lm", 0, -1);
++    if (!result.cancelled) {
++        engine.ensure_lm();
++        LmSampleParams sample = make_lm_sample_params(request, state.seed, engine.opts.verbose, report);
++        sample.max_new_tokens = 0;
++        const LmPhase1Mode mode = request.simple_mode ? LmPhase1Mode::Inspire : LmPhase1Mode::Format;
++        const bool done = lm_generate_phase1(engine.lm, engine.bpe_lm, state.prompt, sample, true, true, mode);
++        if (state.low_memory) engine.free_lm();
++        if (!done && !engine.cancel_flag.load())
++            throw std::runtime_error("acestep engine: LM compose pass failed");
++        result.cancelled = !done;
++    }
++    result.caption        = state.prompt.caption;
++    result.lyrics         = state.prompt.lyrics;
++    result.keyscale       = state.prompt.keyscale;
++    result.vocal_language = state.prompt.vocal_language;
++    result.timesignature  = state.prompt.timesignature;
++    result.bpm            = state.prompt.bpm;
++    result.duration       = state.prompt.duration;
++    return result;
++}
++
+ static void validate_understand_request(const UnderstandParams & params) {
+     if (params.audio.empty()) {
+         throw std::invalid_argument("acestep engine: understand requires audio");

@@ -1,12 +1,15 @@
 // Test na komputerze z prawdziwymi modelami, które pobiera aplikacja:
 //  1. każdy tensor każdego GGUF ma typ, który backend Hexagon potrafi policzyć,
 //  2. cały potok tekst -> WAV działa i daje dźwięk, a nie ciszę ani NaN.
-// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav> [simple|lyrics] [opis] [język]
+// compose: LM rozszerza opis i tekst, a potem z wyniku powstaje utwór, jak w aplikacji.
+// ACE_STEPS: liczba kroków DiT (domyślnie tyle, ile zaleca model).
+// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav> [simple|lyrics|compose] [opis] [język]
 
 #include <audiogen-cpp/acestep/engine.h>
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <string>
 
@@ -58,7 +61,26 @@ int main(int argc, char ** argv) {
         p.vocal_language = argc > 8 ? argv[8] : "pl";
         p.duration       = 10.0f;
         p.seed           = 42;
+        if (const char * steps = std::getenv("ACE_STEPS")) p.inference_steps = atoi(steps);
+        // Aplikacja nie pozwala zmieniać wpisanego opisu podczas generowania.
+        p.cot_caption     = simple;
+        p.detect_language = true;
+        if (argc > 6 && std::string(argv[6]) == "compose") {
+            p.vocal_language.clear();
+            const auto c = engine->compose(p);
+            printf("COMPOSE: bpm %d, key '%s', lang '%s', metrum '%s', %.0f s\nCAPTION: %s\nLYRICS:\n%s\n---\n", c.bpm,
+                   c.keyscale.c_str(), c.vocal_language.c_str(), c.timesignature.c_str(), c.duration,
+                   c.caption.c_str(), c.lyrics.c_str());
+            if (c.cancelled || c.caption.empty() || c.caption == p.caption || c.lyrics.empty() || c.bpm <= 0) {
+                printf("FAIL: LM nie rozszerzył opisu\n");
+                return 1;
+            }
+            p.caption = c.caption; p.lyrics = c.lyrics; p.bpm = c.bpm; p.keyscale = c.keyscale;
+            p.vocal_language = c.vocal_language; p.timesignature = c.timesignature;
+        }
         const auto r = engine->generate(p);
+        if (!simple && r.metadata.caption != p.caption) { printf("FAIL: silnik zmienił opis\n"); return 1; }
+        if (r.metadata.audio_codes.empty()) { printf("FAIL: brak kodów\n"); return 1; }
 
         double energy = 0.0;
         for (const float s : r.pcm) {
