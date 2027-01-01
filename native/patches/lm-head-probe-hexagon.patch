@@ -1,0 +1,23 @@
+diff --git a/engines/audiogen/src/acestep/lm_ggml.cpp b/engines/audiogen/src/acestep/lm_ggml.cpp
+index d9abb03..7cdfb77 100644
+--- a/engines/audiogen/src/acestep/lm_ggml.cpp
++++ b/engines/audiogen/src/acestep/lm_ggml.cpp
+@@ -247,9 +247,18 @@ static bool lm_backend_runs_head(ggml_backend_t backend, const Qwen3Config & c,
+     ggml_init_params ip{ ggml_tensor_overhead() * 3, nullptr, /*no_alloc=*/true };
+     ggml_context *   ctx = ggml_init(ip);
+     if (!ctx) return false;
++    // A bufferless probe describes the default allocation, for which Hexagon refuses
++    // quantized matmuls. Probe with the (zero-size) buffer type the load will use.
++    ggml_backend_buffer_t candidate = ggml_backend_buft_alloc_buffer(dit_gguf_weight_buffer_type(backend), 0);
++    if (!candidate) {
++        ggml_free(ctx);
++        return false;
++    }
+     ggml_tensor * w         = ggml_new_tensor_2d(ctx, type, c.hidden_size, rows);
++    w->buffer               = candidate;
+     ggml_tensor * x         = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, c.hidden_size, n_cols);
+     const bool    supported = ggml_backend_supports_op(backend, q3_linear(ctx, w, x, c.prec));
++    ggml_backend_buffer_free(candidate);
+     ggml_free(ctx);
+     return supported;
+ }

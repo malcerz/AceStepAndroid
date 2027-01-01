@@ -27,7 +27,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/src/main/jniLibs
-          key: jnilibs-${{ hashFiles('native/CMakeLists.txt', 'native/versions.env', 'native/acestep_jni.cpp', 'native/wav_writer.h', 'scripts/*.sh') }}
+          key: jnilibs-${{ hashFiles('native/CMakeLists.txt', 'native/versions.env', 'native/patches/*.patch', 'native/acestep_jni.cpp', 'native/wav_writer.h', 'scripts/*.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           scripts/fetch-sources.sh
