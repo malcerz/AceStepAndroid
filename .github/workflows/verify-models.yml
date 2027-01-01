@@ -50,3 +50,36 @@ jobs:
           name: probki-wav
           path: '*.wav'
           retention-days: 14
+
+  xl:
+    name: Duży model dźwięku (XL turbo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zbuduj silnik
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build
+          scripts/fetch-sources.sh
+          cmake -S native-src/ggml-src -B b-ggml -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$PWD/i-ggml"
+          cmake --build b-ggml && cmake --install b-ggml
+          cmake -S native -B b-app -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DENGINE_DIR="$PWD/native-src/engine/engines/audiogen" -DCMAKE_PREFIX_PATH="$PWD/i-ggml"
+          cmake --build b-app
+      - name: Pobierz modele
+        run: |
+          df -h . ; free -g
+          mkdir m && cd m
+          BASE=https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a
+          for f in Qwen3-Embedding-0.6B-Q8_0 acestep-5Hz-lm-1.7B-Q8_0 acestep-v15-xl-turbo-Q8_0 vae-BF16; do
+            curl -fsSL --retry 3 -o $f.gguf "$BASE/$f.gguf"
+          done
+          ls -l; sha256sum *.gguf
+      - name: Własny tekst, DiT XL turbo
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-xl-turbo-Q8_0.gguf m/vae-BF16.gguf xl.wav lyrics "energetic rock, female vocals, electric guitars"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probka-xl-wav
+          path: xl.wav
+          retention-days: 14
