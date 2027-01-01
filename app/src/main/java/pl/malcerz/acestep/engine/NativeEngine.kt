@@ -21,9 +21,17 @@ object NativeEngine {
     external fun cancel(handle: Long)
     external fun destroy(handle: Long)
 
-    /** Zwraca [opis, tekst, tonacja, język, "bpm|metrum|seed|sekundy"] albo null po anulowaniu. */
+    /** Zwraca [opis, tekst, tonacja, język, "bpm|metrum"] albo null po anulowaniu. */
+    external fun compose(
+        handle: Long, caption: ByteArray, lyrics: ByteArray, language: ByteArray, keyscale: ByteArray,
+        timesignature: ByteArray, duration: Float, bpm: Int, seed: Long, temperature: Float, topP: Float, topK: Int,
+        fromQuery: Boolean, listener: Listener,
+    ): Array<ByteArray>?
+
+    /** Zwraca [opis, tekst, tonacja, język, "bpm|metrum|seed|sekundy", kody] albo null po anulowaniu. */
     external fun generate(
         handle: Long, caption: ByteArray, lyrics: ByteArray, language: ByteArray, keyscale: ByteArray,
-        duration: Float, bpm: Int, seed: Long, simpleMode: Boolean, outPath: ByteArray, listener: Listener,
+        timesignature: ByteArray, codes: IntArray, duration: Float, bpm: Int, seed: Long, steps: Int,
+        temperature: Float, topP: Float, topK: Int, cfgScale: Float, outPath: ByteArray, listener: Listener,
     ): Array<ByteArray>?
 }

@@ -51,14 +51,14 @@ class DownloadService : Service() {
             this, Notifications.DOWNLOAD_ID, notification("Łączenie…", 0, 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         if (job?.isActive == true) return START_NOT_STICKY
-        val largeLm = intent?.getBooleanExtra(EXTRA_LARGE, false) ?: false
-        val xlDit = intent?.getBooleanExtra(EXTRA_XL, false) ?: false
+        val composer = Composer.valueOf(intent?.getStringExtra(EXTRA_COMPOSER) ?: Composer.MEDIUM.name)
+        val synth = Synth.valueOf(intent?.getStringExtra(EXTRA_SYNTH) ?: Synth.TURBO.name)
         job = scope.launch {
             val lock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AceStep:download")
             lock.acquire(6 * 60 * 60 * 1000L)
             try {
-                withContext(Dispatchers.IO) { downloadAll(largeLm, xlDit) }
+                withContext(Dispatchers.IO) { downloadAll(composer, synth) }
                 _state.value = DownloadState.Idle
             } catch (e: CancellationException) {
                 _state.value = DownloadState.Idle
@@ -86,13 +86,13 @@ class DownloadService : Service() {
         stopSelf()
     }
 
-    private suspend fun downloadAll(largeLm: Boolean, xlDit: Boolean) {
+    private suspend fun downloadAll(composer: Composer, synth: Synth) {
         val store = ModelStore(this)
         if (!store.hasAccess()) throw IOException("Brak dostępu do plików. Zezwól na niego na karcie Modele.")
         if (!store.dir.isDirectory && !store.dir.mkdirs()) throw IOException("Nie można utworzyć folderu ${ModelStore.FOLDER}.")
         // Najpierw przenoszenie: każde zwalnia tyle, ile zajęło, zanim zacznie się pobieranie.
         val moved = ModelStore.ALL.filter(store::isLegacy)
-        val missing = moved + store.missing(largeLm, xlDit).filterNot { it in moved }
+        val missing = moved + store.missing(composer, synth).filterNot { it in moved }
         val total = missing.sumOf { it.bytes }
         val download = missing.filterNot { it in moved }
         val needed = (moved.maxOfOrNull { it.bytes } ?: 0L) + download.sumOf { it.bytes - store.partial(it).length() }
@@ -220,18 +220,19 @@ class DownloadService : Service() {
             .build()
 
     companion object {
-        private const val EXTRA_LARGE = "largeLm"
-        private const val EXTRA_XL = "xlDit"
+        private const val EXTRA_COMPOSER = "composer"
+        private const val EXTRA_SYNTH = "synth"
         private const val MAX_FAILURES = 5
         private const val RESERVE_BYTES = 500_000_000L
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state
 
-        fun start(context: Context, largeLm: Boolean, xlDit: Boolean) {
+        fun start(context: Context, composer: Composer, synth: Synth) {
             _state.value = DownloadState.Running("Łączenie", 0, 0, false)
             ContextCompat.startForegroundService(
-                context, Intent(context, DownloadService::class.java).putExtra(EXTRA_LARGE, largeLm).putExtra(EXTRA_XL, xlDit),
+                context, Intent(context, DownloadService::class.java)
+                    .putExtra(EXTRA_COMPOSER, composer.name).putExtra(EXTRA_SYNTH, synth.name),
             )
         }
 

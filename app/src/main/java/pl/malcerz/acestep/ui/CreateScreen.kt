@@ -1,6 +1,8 @@
 package pl.malcerz.acestep.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ import pl.malcerz.acestep.data.ModelStore
 import pl.malcerz.acestep.data.formatBytes
 import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
+import pl.malcerz.acestep.engine.Expand
 import kotlin.math.roundToInt
 
 private val languages = listOf(
@@ -63,6 +66,8 @@ private val languages = listOf(
     "it" to "Włoski", "pt" to "Portugalski", "uk" to "Ukraiński", "ja" to "Japoński", "ko" to "Koreański",
     "" to "Niech model wybierze",
 )
+
+private val meters = listOf("" to "Dowolne", "2" to "2/4", "3" to "3/4", "4" to "4/4", "6" to "6/8")
 
 private val keys = listOf("" to "Dowolna") +
     listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
@@ -74,8 +79,14 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
     val engine by vm.engine.collectAsStateWithLifecycle()
     val ready by vm.readyModels.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val modelsReady = ModelStore.required(settings.largeLm, settings.xlDit).all { it.fileName in ready }
+    val modelsReady = ModelStore.required(settings.composer, settings.synth).all { it.fileName in ready }
+    val undo by vm.undoForm.collectAsStateWithLifecycle()
+    val idle = engine !is EngineState.Running
     var advanced by rememberSaveable { mutableStateOf(false) }
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importJson) }
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(vm::exportForm)
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(
@@ -83,13 +94,25 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Nowa piosenka", style = MaterialTheme.typography.headlineMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { importFile.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Text("Wczytaj JSON") }
+                OutlinedButton(
+                    onClick = { exportFile.launch(vm.jsonName(form.caption.take(40).ifBlank { "ustawienia" })) },
+                    enabled = !form.simple && form.caption.isNotBlank(), modifier = Modifier.weight(1f),
+                ) { Text("Zapisz JSON") }
+            }
+            if (undo != null) {
+                TextButton(onClick = vm::undo, enabled = idle) { Text("Cofnij zmianę pól") }
+            }
 
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 listOf(false to "Własny tekst", true to "Z opisu").forEachIndexed { i, (simple, label) ->
                     SegmentedButton(
                         selected = form.simple == simple,
                         // Teksty pisane przez model mają sens głównie po angielsku, patrz README.
-                        onClick = { vm.updateForm { it.copy(simple = simple, language = if (simple) "en" else "pl") } },
+                        onClick = {
+                            if (form.simple != simple) vm.updateForm { it.copy(simple = simple, language = if (simple) "en" else "pl") }
+                        },
                         shape = SegmentedButtonDefaults.itemShape(i, 2),
                     ) { Text(label) }
                 }
@@ -108,6 +131,16 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (!form.simple) {
+                OutlinedButton(
+                    onClick = { vm.expand(Expand.CAPTION) }, enabled = idle && modelsReady && form.caption.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Rozszerz opis") }
+                Text(
+                    "Wynik trafi w pole powyżej, razem z tempem, tonacją i metrum. Bez tego przycisku do modelu idzie dokładnie to, co wpiszesz.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             SwitchRow("Instrumentalna", "Bez wokalu", form.instrumental) { on ->
                 vm.updateForm { it.copy(instrumental = on) }
@@ -123,12 +156,16 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                         minLines = 6,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedButton(
+                        onClick = { vm.expand(Expand.LYRICS) }, enabled = idle && modelsReady && form.lyrics.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Rozszerz tekst") }
                 }
                 Dropdown("Język wokalu", languages, form.language) { code -> vm.updateForm { it.copy(language = code) } }
                 if (form.simple) {
                     val english = form.language == "en"
                     Text(
-                        if (english) "Tekst pisze model i luźno trzyma się tematu."
+                        if (english) "Model napisze szkic tekstu i opis, który poprawisz przed generowaniem."
                         else "Tekst pisze model, a poza angielskim zwykle wychodzi bełkot. " +
                             "Polskie słowa wpisz samodzielnie w trybie Własny tekst.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -160,18 +197,29 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     NumberField("Tempo (BPM)", "puste = dobierze model", form.bpm, 3) { t -> vm.updateForm { it.copy(bpm = t) } }
                     Dropdown("Tonacja", keys, form.keyscale) { k -> vm.updateForm { it.copy(keyscale = k) } }
+                    Dropdown("Metrum", meters, form.timesignature) { m -> vm.updateForm { it.copy(timesignature = m) } }
+                    NumberField("Kroki syntezy", "puste = ${settings.synth.steps}", form.steps, 3) { t -> vm.updateForm { it.copy(steps = t) } }
                     NumberField("Seed", "puste = losowy", form.seed, 10) { t -> vm.updateForm { it.copy(seed = t) } }
                 }
             }
         }
 
+        if (!form.simple && form.audioCodes.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Kompozycja z pliku (${formatTime(form.audioCodes.size / 5)}). Zmiana tekstu i długości jej nie przebuduje.",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = { vm.updateForm { it.copy(audioCodes = emptyList()) } }) { Text("Ułóż nową") }
+            }
+        }
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             when (val state = engine) {
                 is EngineState.Running -> ProgressCard(state, vm)
                 is EngineState.Failed -> ErrorCard(state.message, vm::dismissEngine, openModels)
                 else -> if (modelsReady) {
                     Button(onClick = vm::generate, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Text("Generuj", style = MaterialTheme.typography.titleMedium)
+                        Text(if (form.simple) "Ułóż piosenkę" else "Generuj", style = MaterialTheme.typography.titleMedium)
                     }
                 } else {
                     Button(onClick = openModels, modifier = Modifier.fillMaxWidth().height(56.dp)) {

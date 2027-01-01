@@ -77,6 +77,12 @@ jobs:
             echo "KEY_ALIAS=$SIGN_KEY_ALIAS"
             echo "KEY_PASSWORD=$SIGN_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
+      - name: Testy formatu JSON
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest
+          git clone -q https://github.com/ace-step/ACE-Step-1.5 desktop
+          git -C desktop checkout -q 2e59c9d00d62c86ddb3d3b779203a20663f001f7
+          python3 scripts/check-desktop-json.py desktop app/build/preset.json
       - run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
       - name: Sprawdź zawartość i podpis APK
         run: |

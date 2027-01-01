@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import org.json.JSONObject
+import pl.malcerz.acestep.engine.GenerationRequest
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -30,13 +31,32 @@ data class Song(
     /** Szczyt zajętego RAM-u całego telefonu i przyrost od startu; 0 w piosenkach sprzed 0.3.0. */
     val ramPeakBytes: Long = 0,
     val ramGrowthBytes: Long = 0,
+    val timesignature: Int = 0,
+    val steps: Int = 0,
+    val sampling: LmSampling = LmSampling(),
+    val audioCodes: List<Int> = emptyList(),
+    val synth: Synth = Synth.TURBO,
+    val composer: Composer = Composer.MEDIUM,
 ) {
+    val instrumental get() = lyrics.trim().equals(GenerationRequest.INSTRUMENTAL, ignoreCase = true)
+
+    fun toPreset() = Preset(
+        caption = caption.ifBlank { prompt }, lyrics = if (instrumental) "" else lyrics, instrumental = instrumental,
+        language = language.takeIf { it != "unknown" }.orEmpty(), bpm = bpm, keyscale = Preset.normalizeKey(keyscale),
+        timesignature = if (timesignature > 0) timesignature.toString() else "",
+        durationSeconds = durationSeconds, seed = seed, steps = steps, sampling = sampling, audioCodes = audioCodes,
+    )
+
     fun toJson(): String = JSONObject()
         .put("id", id).put("title", title).put("prompt", prompt).put("caption", caption).put("lyrics", lyrics)
         .put("keyscale", keyscale).put("language", language).put("bpm", bpm).put("seed", seed)
         .put("duration", durationSeconds).put("backend", backend)
         .put("generationSeconds", generationSeconds).put("createdAt", createdAt)
         .put("models", models).put("ramPeak", ramPeakBytes).put("ramGrowth", ramGrowthBytes)
+        .put("timesignature", timesignature).put("steps", steps)
+        .put("lmTemperature", sampling.temperature).put("lmTopP", sampling.topP)
+        .put("lmTopK", sampling.topK).put("lmCfg", sampling.cfgScale)
+        .put("codes", audioCodes.joinToString(",")).put("synth", synth.name).put("composer", composer.name)
         .toString(2)
 
     companion object {
@@ -48,6 +68,13 @@ data class Song(
                 durationSeconds = optInt("duration"), backend = optString("backend"),
                 generationSeconds = optInt("generationSeconds"), createdAt = optLong("createdAt"),
                 models = optString("models"), ramPeakBytes = optLong("ramPeak"), ramGrowthBytes = optLong("ramGrowth"),
+                timesignature = optInt("timesignature"), steps = optInt("steps"),
+                sampling = LmSampling(
+                    optDouble("lmTemperature", 0.85), optDouble("lmTopP", 0.9), optInt("lmTopK"), optDouble("lmCfg", 2.0),
+                ),
+                audioCodes = optString("codes").split(',').mapNotNull(String::toIntOrNull),
+                synth = Synth.entries.firstOrNull { it.name == optString("synth") } ?: Synth.TURBO,
+                composer = Composer.entries.firstOrNull { it.name == optString("composer") } ?: Composer.MEDIUM,
             )
         }
 
@@ -107,9 +134,9 @@ class SongStore(private val context: Context) {
         }
     }
 
-    private fun fileName(song: Song): String {
-        val safe = song.title.map { if (it.isLetterOrDigit() || it == ' ' || it == '-') it else ' ' }
+    private fun fileName(song: Song) = "${safeName(song.title)} ${song.id}.wav"
+
+    fun safeName(title: String): String =
+        title.map { if (it.isLetterOrDigit() || it == ' ' || it == '-') it else ' ' }
             .joinToString("").trim().replace(Regex(" +"), " ").ifEmpty { "AceStep" }
-        return "$safe ${song.id}.wav"
-    }
 }

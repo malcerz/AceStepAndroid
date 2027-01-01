@@ -109,17 +109,20 @@ class EngineService : Service() {
         }
     }
 
-    private fun finish(outcome: Result<Song?>) {
+    /** Wynik: [Song], [Composition] albo null po anulowaniu. */
+    private fun finish(outcome: Result<Any?>) {
         busy = false
         lastProgress = null
         if (wakeLock.isHeld) wakeLock.release()
         outcome.fold(
-            onSuccess = { song ->
-                if (song == null) {
-                    send(Msg.CANCELLED, Bundle())
-                } else {
-                    send(Msg.DONE, Bundle().apply { putString("id", song.id) })
-                    notifyDone(song)
+            onSuccess = { result ->
+                when (result) {
+                    is Song -> {
+                        send(Msg.DONE, Bundle().apply { putString("id", result.id) })
+                        notifyDone(result)
+                    }
+                    is Composition -> send(Msg.COMPOSED, result.toBundle())
+                    else -> send(Msg.CANCELLED, Bundle())
                 }
             },
             onFailure = { e ->
@@ -131,10 +134,10 @@ class EngineService : Service() {
         stopSelf()
     }
 
-    private fun generate(r: GenerationRequest): Song? {
+    private fun generate(r: GenerationRequest): Any? {
         val monitor = RamMonitor()
         try {
-            return generate(r, monitor)
+            return if (r.expand != null) compose(r, r.expand) else generate(r, monitor)
         } finally {
             val ram = monitor.stop()
             runCatching {
@@ -168,6 +171,34 @@ class EngineService : Service() {
         }
     }
 
+    private fun listener(rename: (String) -> String = { it }) = object : NativeEngine.Listener {
+        override fun onProgress(stage: String, step: Int, total: Int) {
+            main.post { if (busy) report(rename(stage), step, total) }
+        }
+    }
+
+    private fun compose(r: GenerationRequest, target: Expand): Composition? {
+        val engine = prepareEngine(r)
+        if (cancelRequested) return null
+        val fields = NativeEngine.compose(
+            engine,
+            r.caption.encodeToByteArray(), r.lyrics.encodeToByteArray(),
+            r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
+            r.durationSeconds.toFloat(), r.bpm, r.seed,
+            r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK,
+            target == Expand.SONG, listener { "compose" },
+        )?.map { it.decodeToString() } ?: return null
+        val (bpm, timesignature) = fields[4].split('|')
+        return Composition(target, unquote(fields[0]), unquote(fields[1]), fields[2], fields[3], bpm.toInt(), timesignature)
+    }
+
+    /** Model czasem bierze całość w cudzysłów; wersja komputerowa też go zdejmuje. */
+    private fun unquote(raw: String): String {
+        val text = raw.trim()
+        val quoted = text.length >= 2 && text.first() == text.last() && text.first() in "'\""
+        return if (quoted) text.substring(1, text.length - 1) else text
+    }
+
     private fun generate(r: GenerationRequest, monitor: RamMonitor): Song? {
         val started = SystemClock.elapsedRealtime()
         val engine = prepareEngine(r)
@@ -180,14 +211,10 @@ class EngineService : Service() {
             val fields = NativeEngine.generate(
                 engine,
                 r.caption.encodeToByteArray(), r.lyrics.encodeToByteArray(),
-                r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(),
-                r.durationSeconds.toFloat(), r.bpm, r.seed, r.simpleMode,
-                partial.path.encodeToByteArray(),
-                object : NativeEngine.Listener {
-                    override fun onProgress(stage: String, step: Int, total: Int) {
-                        main.post { if (busy) report(stage, step, total) }
-                    }
-                },
+                r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
+                r.audioCodes.toIntArray(), r.durationSeconds.toFloat(), r.bpm, r.seed, r.steps,
+                r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK, r.sampling.cfgScale.toFloat(),
+                partial.path.encodeToByteArray(), listener(),
             )?.map { it.decodeToString() } ?: return null
 
             val numbers = fields[4].split('|')
@@ -205,7 +232,13 @@ class EngineService : Service() {
                 backend = currentBackendName,
                 generationSeconds = ((SystemClock.elapsedRealtime() - started) / 1000).toInt(),
                 createdAt = System.currentTimeMillis(),
-                models = (if (r.xlDit) "DiT XL" else "DiT") + ", kompozytor " + (if (r.largeLm) "1.7B" else "0.6B"),
+                models = "${r.synth.label}, kompozytor ${r.composer.label}",
+                timesignature = numbers[1].toInt(),
+                steps = if (r.steps > 0) r.steps else r.synth.steps,
+                sampling = r.sampling,
+                audioCodes = fields[5].split(',').mapNotNull(String::toIntOrNull),
+                synth = r.synth,
+                composer = r.composer,
                 ramPeakBytes = monitor.peak.peakBytes,
                 ramGrowthBytes = monitor.peak.growthBytes,
             )
@@ -217,7 +250,7 @@ class EngineService : Service() {
     }
 
     private fun prepareEngine(r: GenerationRequest): Long {
-        val config = "${r.backend}/${r.largeLm}/${r.xlDit}/${r.keepLoaded}"
+        val config = "${r.backend}/${r.composer}/${r.synth}/${r.keepLoaded}"
         if (handle != 0L && config == loadedConfig) return handle
         synchronized(handleLock) {
             if (handle != 0L) NativeEngine.destroy(handle)
@@ -229,8 +262,8 @@ class EngineService : Service() {
         fun path(spec: ModelStore.Spec) = models.file(spec).path.encodeToByteArray()
         val created = NativeEngine.create(
             path(ModelStore.TEXT_ENCODER),
-            path(if (r.largeLm) ModelStore.LM_LARGE else ModelStore.LM_SMALL),
-            path(if (r.xlDit) ModelStore.DIT_XL else ModelStore.DIT),
+            path(r.composer.spec),
+            path(r.synth.spec),
             path(ModelStore.VAE),
             applicationInfo.nativeLibraryDir.encodeToByteArray(),
             r.backend.id.encodeToByteArray(),
@@ -314,6 +347,7 @@ class EngineService : Service() {
         fun stageLabel(stage: String) = when (stage) {
             "load" -> "Uruchamianie silnika"
             "lm" -> "Kompozycja"
+            "compose" -> "Kompozytor pisze"
             "dit" -> "Synteza brzmienia"
             "vae" -> "Renderowanie dźwięku"
             else -> "Przetwarzanie"
