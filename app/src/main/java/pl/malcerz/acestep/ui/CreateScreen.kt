@@ -84,10 +84,11 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
             Text("Nowa piosenka", style = MaterialTheme.typography.headlineMedium)
 
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(true to "Z opisu", false to "Własny tekst").forEachIndexed { i, (simple, label) ->
+                listOf(false to "Własny tekst", true to "Z opisu").forEachIndexed { i, (simple, label) ->
                     SegmentedButton(
                         selected = form.simple == simple,
-                        onClick = { vm.updateForm { it.copy(simple = simple) } },
+                        // Teksty pisane przez model mają sens głównie po angielsku, patrz README.
+                        onClick = { vm.updateForm { it.copy(simple = simple, language = if (simple) "en" else "pl") } },
                         shape = SegmentedButtonDefaults.itemShape(i, 2),
                     ) { Text(label) }
                 }
@@ -96,11 +97,11 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
             OutlinedTextField(
                 value = form.caption,
                 onValueChange = { text -> vm.updateForm { it.copy(caption = text) } },
-                label = { Text(if (form.simple) "O czym i w jakim stylu?" else "Styl, instrumenty, nastrój") },
+                label = { Text(if (form.simple) "Styl, nastrój, temat" else "Styl, instrumenty, nastrój") },
                 placeholder = {
                     Text(
-                        if (form.simple) "np. pogodny rock o jeździe rowerem przez góry, żeński wokal"
-                        else "np. indie rock, gitary, mocna perkusja, żeński wokal",
+                        if (form.simple) "np. cheerful rock about cycling through the mountains, female vocals"
+                        else "np. energetic rock, female vocals, electric guitars",
                     )
                 },
                 minLines = 3,
@@ -123,10 +124,20 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                     )
                 }
                 Dropdown("Język wokalu", languages, form.language) { code -> vm.updateForm { it.copy(language = code) } }
+                if (form.simple) {
+                    val english = form.language == "en"
+                    Text(
+                        if (english) "Tekst pisze model i luźno trzyma się tematu."
+                        else "Tekst pisze model, a poza angielskim zwykle wychodzi bełkot. " +
+                            "Polskie słowa wpisz samodzielnie w trybie Własny tekst.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (english) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
 
             Column {
-                Text("Długość: ${formatTime(form.duration)}", style = MaterialTheme.typography.bodyLarge)
+                Text("Długość: około ${formatTime(form.duration)}", style = MaterialTheme.typography.bodyLarge)
                 Slider(
                     value = form.duration.toFloat(),
                     onValueChange = { v -> vm.updateForm { it.copy(duration = (v / 10).roundToInt() * 10) } },
