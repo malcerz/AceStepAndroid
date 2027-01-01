@@ -21,7 +21,7 @@ jobs:
           gh run download $RUN -R $GITHUB_REPOSITORY -n jniLibs -D jl
           for f in acestep_jni qvac-ggml-hexagon qvac-ggml-opencl ggml-base ggml; do echo "== $f"; readelf -dW jl/arm64-v8a/lib$f.so | grep -E 'NEEDED|SONAME'; done
           readelf -hW jl/arm64-v8a/libggml-htp-v81.so | grep -E 'Machine|Class'
-          sudo apt-get install -yq imagemagick >/dev/null
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq imagemagick >/dev/null
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
