@@ -21,6 +21,7 @@ data class GenerationRequest(
     val simpleMode: Boolean,
     val backend: Backend,
     val largeLm: Boolean,
+    val xlDit: Boolean,
     val keepLoaded: Boolean,
 ) {
     fun toBundle() = Bundle().apply {
@@ -34,6 +35,7 @@ data class GenerationRequest(
         putBoolean("simple", simpleMode)
         putString("backend", backend.name)
         putBoolean("largeLm", largeLm)
+        putBoolean("xlDit", xlDit)
         putBoolean("keep", keepLoaded)
     }
 
@@ -51,6 +53,7 @@ data class GenerationRequest(
             simpleMode = b.getBoolean("simple"),
             backend = Backend.valueOf(b.getString("backend") ?: Backend.NPU.name),
             largeLm = b.getBoolean("largeLm"),
+            xlDit = b.getBoolean("xlDit"),
             keepLoaded = b.getBoolean("keep"),
         )
     }

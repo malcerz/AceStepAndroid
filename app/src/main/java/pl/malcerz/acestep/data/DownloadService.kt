@@ -52,12 +52,13 @@ class DownloadService : Service() {
         )
         if (job?.isActive == true) return START_NOT_STICKY
         val largeLm = intent?.getBooleanExtra(EXTRA_LARGE, false) ?: false
+        val xlDit = intent?.getBooleanExtra(EXTRA_XL, false) ?: false
         job = scope.launch {
             val lock = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AceStep:download")
             lock.acquire(6 * 60 * 60 * 1000L)
             try {
-                withContext(Dispatchers.IO) { downloadAll(largeLm) }
+                withContext(Dispatchers.IO) { downloadAll(largeLm, xlDit) }
                 _state.value = DownloadState.Idle
             } catch (e: CancellationException) {
                 _state.value = DownloadState.Idle
@@ -85,13 +86,13 @@ class DownloadService : Service() {
         stopSelf()
     }
 
-    private suspend fun downloadAll(largeLm: Boolean) {
+    private suspend fun downloadAll(largeLm: Boolean, xlDit: Boolean) {
         val store = ModelStore(this)
         if (!store.hasAccess()) throw IOException("Brak dostępu do plików. Zezwól na niego na karcie Modele.")
         if (!store.dir.isDirectory && !store.dir.mkdirs()) throw IOException("Nie można utworzyć folderu ${ModelStore.FOLDER}.")
         // Najpierw przenoszenie: każde zwalnia tyle, ile zajęło, zanim zacznie się pobieranie.
         val moved = ModelStore.ALL.filter(store::isLegacy)
-        val missing = moved + store.missing(largeLm).filterNot { it in moved }
+        val missing = moved + store.missing(largeLm, xlDit).filterNot { it in moved }
         val total = missing.sumOf { it.bytes }
         val download = missing.filterNot { it in moved }
         val needed = (moved.maxOfOrNull { it.bytes } ?: 0L) + download.sumOf { it.bytes - store.partial(it).length() }
@@ -220,16 +221,17 @@ class DownloadService : Service() {
 
     companion object {
         private const val EXTRA_LARGE = "largeLm"
+        private const val EXTRA_XL = "xlDit"
         private const val MAX_FAILURES = 5
         private const val RESERVE_BYTES = 500_000_000L
 
         private val _state = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val state: StateFlow<DownloadState> = _state
 
-        fun start(context: Context, largeLm: Boolean) {
+        fun start(context: Context, largeLm: Boolean, xlDit: Boolean) {
             _state.value = DownloadState.Running("Łączenie", 0, 0, false)
             ContextCompat.startForegroundService(
-                context, Intent(context, DownloadService::class.java).putExtra(EXTRA_LARGE, largeLm),
+                context, Intent(context, DownloadService::class.java).putExtra(EXTRA_LARGE, largeLm).putExtra(EXTRA_XL, xlDit),
             )
         }
 

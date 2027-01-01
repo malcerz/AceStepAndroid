@@ -19,6 +19,8 @@ import kotlinx.coroutines.withContext
 import pl.malcerz.acestep.data.DownloadService
 import pl.malcerz.acestep.data.DownloadState
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.Ram
+import pl.malcerz.acestep.data.RamPeak
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
 import pl.malcerz.acestep.data.UpdateState
@@ -45,6 +47,7 @@ data class Form(
 data class Settings(
     val backend: Backend = Backend.NPU,
     val largeLm: Boolean = true,
+    val xlDit: Boolean = false,
     val keepLoaded: Boolean = false,
 )
 
@@ -77,6 +80,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Settings(
             backend = Backend.entries.firstOrNull { it.name == prefs.getString("backend", null) } ?: Backend.NPU,
             largeLm = prefs.getBoolean("largeLm", true),
+            xlDit = prefs.getBoolean("xlDit", false),
             keepLoaded = prefs.getBoolean("keepLoaded", false),
         ),
     )
@@ -105,6 +109,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _startedAt = MutableStateFlow(0L)
     val startedAt: StateFlow<Long> = _startedAt
 
+    private val _ram = MutableStateFlow(Ram.read(app))
+    val ram: StateFlow<Ram> = _ram
+
+    /** Pomiar bieżącego albo ostatniego generowania. */
+    private val _ramPeak = MutableStateFlow<RamPeak?>(null)
+    val ramPeak: StateFlow<RamPeak?> = _ramPeak
+
     private var player: MediaPlayer? = null
 
     init {
@@ -114,12 +125,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var wasRunning = false
             engine.collect { state ->
                 val running = state is EngineState.Running
-                if (running && !wasRunning) _startedAt.value = SystemClock.elapsedRealtime()
+                if (running && !wasRunning) {
+                    _startedAt.value = SystemClock.elapsedRealtime()
+                    _ramPeak.value = RamPeak.from(Ram.read(app))
+                }
                 wasRunning = running
                 if (!running) refreshSongs()
             }
         }
         viewModelScope.launch { download.collect { if (it !is DownloadState.Running) refreshModels() } }
+        viewModelScope.launch {
+            while (true) {
+                val now = Ram.read(app)
+                _ram.value = now
+                if (engine.value is EngineState.Running) _ramPeak.update { it?.with(now) }
+                delay(1000)
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 delay(250)
@@ -166,6 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit {
             putString("backend", s.backend.name)
             putBoolean("largeLm", s.largeLm)
+            putBoolean("xlDit", s.xlDit)
             putBoolean("keepLoaded", s.keepLoaded)
         }
         if (before.keepLoaded && s != before) client.release()
@@ -178,7 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val ownLyrics = !f.simple && !f.instrumental
         if (ownLyrics && f.lyrics.isBlank()) return show("Wpisz tekst piosenki albo włącz tryb instrumentalny.")
         if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
-        if (models.missing(s.largeLm).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
+        if (models.missing(s.largeLm, s.xlDit).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
         stopPlayback()
         client.generate(
             GenerationRequest(
@@ -196,6 +219,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 simpleMode = f.simple,
                 backend = s.backend,
                 largeLm = s.largeLm,
+                xlDit = s.xlDit,
                 keepLoaded = s.keepLoaded,
             ),
         )
@@ -204,7 +228,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancel() = client.cancel()
     fun dismissEngine() = client.dismiss()
 
-    fun startDownload() = DownloadService.start(getApplication(), _settings.value.largeLm)
+    fun startDownload() = _settings.value.let { DownloadService.start(getApplication(), it.largeLm, it.xlDit) }
     fun stopDownload() = DownloadService.stop(getApplication())
     fun deleteModel(spec: ModelStore.Spec) {
         models.delete(spec)

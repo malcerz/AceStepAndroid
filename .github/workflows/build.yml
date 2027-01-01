@@ -1,10 +1,8 @@
 name: Build APK
-run-name: ${{ startsWith(github.ref, 'refs/tags/') && format('Wydanie {0}', github.ref_name) || '' }}
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -79,9 +77,6 @@ jobs:
             echo "KEY_ALIAS=$SIGN_KEY_ALIAS"
             echo "KEY_PASSWORD=$SIGN_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
-      - name: Tag musi zgadzać się z wersją aplikacji
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: grep -q "versionName = \"${GITHUB_REF_NAME#v}\"" app/build.gradle.kts || { echo "::error::Tag $GITHUB_REF_NAME nie pasuje do versionName"; exit 1; }
       - run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
       - name: Sprawdź zawartość i podpis APK
         run: |
@@ -101,15 +96,23 @@ jobs:
 
   release:
     name: Wydanie na GitHubie
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Każda nowa wersja w main staje się wydaniem; aplikacja proponuje je jako aktualizację.
+    if: github.event_name == 'push'
     needs: apk
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: AceStepAndroid-APK
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" AceStepAndroid.apk -R "$GITHUB_REPOSITORY" --generate-notes
+        run: |
+          TAG="v$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::notice::$TAG jest już wydane. Podnieś versionCode i versionName, żeby wydać nową wersję."
+            exit 0
+          fi
+          gh release create "$TAG" AceStepAndroid.apk -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes

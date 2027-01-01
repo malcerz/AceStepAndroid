@@ -13,7 +13,8 @@ Docelowy telefon: **Snapdragon 8 Gen 5 (SM8845, Hexagon v81), 16 GB RAM**, Andro
 | Interfejs, proces silnika, obsługa awarii, zapis, odtwarzanie i eksport | tak, w emulatorze (zapis z podstawionym dźwiękiem) |
 | Pobieranie modeli w aplikacji | tak, w telefonie z SM8845 (wersja 0.1.0) |
 | Przenoszenie modeli do `Modele/Music` i anulowanie generowania | jeszcze nie |
-| **Generowanie na NPU w telefonie z SM8845** | **jeszcze nie** |
+| Generowanie na NPU w telefonie z SM8845 | tak, mniej więcej w czasie trwania utworu |
+| DiT XL na NPU | jeszcze nie |
 
 Autorzy silnika zmierzyli 30-sekundowy utwór w około 22 s na Snapdragonie 8 Elite (Hexagon v79), z modelami trzymanymi w pamięci. Dla 8 Gen 5 nie ma jeszcze pomiaru.
 
@@ -36,6 +37,10 @@ Po otwarciu aplikacja sprawdza najnowsze wydanie na GitHubie. Gdy jest nowsze, p
 ## Modele w pamięci telefonu
 
 Pliki GGUF leżą w `Modele/Music` i zostają po odinstalowaniu aplikacji. Można je też wgrać ręcznie, pod tymi samymi nazwami co w [repozytorium modeli](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/tree/666ac70204440867d8c01ba4b119cc79c95b370a). Ręcznie wgrane pliki aplikacja rozpoznaje po nazwie i rozmiarze.
+
+### Większy model dźwięku
+
+Przełącznik **DiT XL** na karcie **Modele** włącza `acestep-v15-xl-turbo-Q8_0` (5,3 GB). Generowanie trwa z nim dłużej i zajmuje więcej RAM-u. Na NPU w telefonie nie jest jeszcze sprawdzony.
 
 ## Gdy NPU nie ruszy
 
@@ -66,6 +71,6 @@ docker run --rm -v "$PWD:/w" -w /w ghcr.io/snapdragon-toolchain/arm64-android:v0
 
 **Podpis:** dodaj sekrety `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` i `KEY_PASSWORD` (te same co w AndroidBrama). Bez nich build w Actions się nie uda. Zmiana klucza wymaga odinstalowania aplikacji, a to usuwa piosenki (modele zostają).
 
-**Wydanie:** podnieś `versionCode` i `versionName`, a potem wypchnij tag `v<versionName>`. Actions utworzy Release z APK, który aplikacja zaproponuje jako aktualizację.
+**Wydanie:** podnieś `versionCode` i `versionName` i scal zmianę do `main`. Actions utworzy Release z APK, który aplikacja zaproponuje jako aktualizację.
 
 Licencje: silnik, ggml i wagi ACE-Step 1.5 są na MIT, Qwen3-Embedding na Apache 2.0.

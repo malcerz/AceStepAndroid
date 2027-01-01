@@ -26,12 +26,17 @@ data class Song(
     val backend: String,
     val generationSeconds: Int,
     val createdAt: Long,
+    val models: String = "",
+    /** Szczyt zajętego RAM-u całego telefonu i przyrost od startu; 0 w piosenkach sprzed 0.3.0. */
+    val ramPeakBytes: Long = 0,
+    val ramGrowthBytes: Long = 0,
 ) {
     fun toJson(): String = JSONObject()
         .put("id", id).put("title", title).put("prompt", prompt).put("caption", caption).put("lyrics", lyrics)
         .put("keyscale", keyscale).put("language", language).put("bpm", bpm).put("seed", seed)
         .put("duration", durationSeconds).put("backend", backend)
         .put("generationSeconds", generationSeconds).put("createdAt", createdAt)
+        .put("models", models).put("ramPeak", ramPeakBytes).put("ramGrowth", ramGrowthBytes)
         .toString(2)
 
     companion object {
@@ -42,6 +47,7 @@ data class Song(
                 language = optString("language"), bpm = optInt("bpm"), seed = optLong("seed"),
                 durationSeconds = optInt("duration"), backend = optString("backend"),
                 generationSeconds = optInt("generationSeconds"), createdAt = optLong("createdAt"),
+                models = optString("models"), ramPeakBytes = optLong("ramPeak"), ramGrowthBytes = optLong("ramGrowth"),
             )
         }
 

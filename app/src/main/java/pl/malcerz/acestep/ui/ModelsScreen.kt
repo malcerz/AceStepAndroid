@@ -86,7 +86,13 @@ fun ModelsScreen(vm: MainViewModel) {
             settings.largeLm, enabled = idle,
         ) { on -> vm.updateSettings { it.copy(largeLm = on) } }
 
-        val required = ModelStore.required(settings.largeLm)
+        SwitchRow(
+            "Większy model dźwięku (DiT XL)",
+            "Bogatsze brzmienie, ale dłuższe generowanie i więcej RAM-u. Pobranie: ${formatBytes(ModelStore.DIT_XL.bytes)}.",
+            settings.xlDit, enabled = idle,
+        ) { on -> vm.updateSettings { it.copy(xlDit = on) } }
+
+        val required = ModelStore.required(settings.largeLm, settings.xlDit)
         Column {
             ModelStore.ALL.filter { it in required || it.fileName in ready }.forEach { spec ->
                 val present = spec.fileName in ready
@@ -184,9 +190,20 @@ fun ModelsScreen(vm: MainViewModel) {
         }
         SwitchRow(
             "Trzymaj modele w pamięci",
-            "Kolejne piosenki ruszają szybciej, ale zajęte zostaje około 5 GB RAM.",
+            if (settings.xlDit) "Kolejne piosenki ruszają szybciej, ale z DiT XL zajęte zostaje około 8 GB RAM. Android może wtedy przerwać generowanie."
+            else "Kolejne piosenki ruszają szybciej, ale zajęte zostaje około 5 GB RAM.",
             settings.keepLoaded, enabled = idle,
         ) { on -> vm.updateSettings { it.copy(keepLoaded = on) } }
+
+        HorizontalDivider()
+        val ram by vm.ram.collectAsStateWithLifecycle()
+        val peak by vm.ramPeak.collectAsStateWithLifecycle()
+        Text("RAM telefonu", style = MaterialTheme.typography.titleLarge)
+        LinearProgressIndicator({ ram.usedBytes.toFloat() / ram.totalBytes }, Modifier.fillMaxWidth())
+        Text("Zajęte ${formatBytes(ram.usedBytes)} z ${formatBytes(ram.totalBytes)}, razem z systemem i innymi aplikacjami.")
+        peak?.let {
+            Text("Ostatnie generowanie: szczyt ${formatBytes(it.peakBytes)}, przyrost od startu ${formatBytes(it.growthBytes)}.")
+        }
 
         HorizontalDivider()
         OutlinedButton(

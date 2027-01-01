@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import pl.malcerz.acestep.MainViewModel
 import pl.malcerz.acestep.Playback
 import pl.malcerz.acestep.data.Song
+import pl.malcerz.acestep.data.formatBytes
 
 @Composable
 fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
@@ -98,9 +99,16 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
                             song.keyscale.ifBlank { null },
                             "seed ${song.seed}",
                             song.backend.ifBlank { null },
+                            song.models.ifBlank { null },
                         ).joinToString(", "),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (song.ramPeakBytes > 0) {
+                        Text(
+                            "RAM: szczyt ${formatBytes(song.ramPeakBytes)}, w tym generowanie ${formatBytes(song.ramGrowthBytes)}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (song.caption.isNotBlank()) Text(song.caption)
                     if (song.lyrics.isNotBlank()) Text(song.lyrics)
                 }
