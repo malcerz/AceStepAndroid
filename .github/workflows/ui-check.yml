@@ -1,0 +1,35 @@
+name: UI check
+on:
+  push:
+    branches: [ui-check]
+permissions:
+  contents: read
+  packages: read
+  actions: read
+jobs:
+  ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          RUN=$(gh run list -R $GITHUB_REPOSITORY -w build.yml -b main -s success -L1 --json databaseId -q '.[0].databaseId')
+          gh run download $RUN -R $GITHUB_REPOSITORY -n AceStepAndroid-APK
+          gh run download $RUN -R $GITHUB_REPOSITORY -n jniLibs -D jl
+          for f in acestep_jni qvac-ggml-hexagon qvac-ggml-opencl ggml-base ggml; do echo "== $f"; readelf -dW jl/arm64-v8a/lib$f.so | grep -E 'NEEDED|SONAME'; done
+          readelf -hW jl/arm64-v8a/libggml-htp-v81.so | grep -E 'Machine|Class'
+          sudo apt-get install -yq imagemagick >/dev/null
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disk-size: 12000M
+          script: python3 uicheck.py
