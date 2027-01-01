@@ -34,13 +34,17 @@ jobs:
           done
           ls -l; sha256sum *.gguf
       - name: Własny tekst, LM 0.6B
-        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06.wav
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06.wav lyrics "energetic rock, female vocals, electric guitars"
       - name: Własny tekst, LM 1.7B
-        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17.wav
-      - name: Tryb z opisu, LM 0.6B
-        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06-opis.wav simple
-      - name: Tryb z opisu, LM 1.7B
-        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17-opis.wav simple
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17.wav lyrics "energetic rock, female vocals, electric guitars"
+      - name: Z opisu po angielsku, polski wokal, LM 0.6B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06-pl.wav simple "cheerful rock song about cycling through the mountains, female vocals"
+      - name: Z opisu po angielsku, polski wokal, LM 1.7B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17-pl.wav simple "cheerful rock song about cycling through the mountains, female vocals"
+      - name: Z opisu, angielski wokal, LM 0.6B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-0.6B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm06-en.wav simple "cheerful rock song about cycling through the mountains, female vocals" en
+      - name: Z opisu, angielski wokal, LM 1.7B
+        run: LD_LIBRARY_PATH=i-ggml/lib b-app/host_test m/Qwen3-Embedding-0.6B-Q8_0.gguf m/acestep-5Hz-lm-1.7B-Q8_0.gguf m/acestep-v15-turbo-Q8_0.gguf m/vae-BF16.gguf lm17-en.wav simple "cheerful rock song about cycling through the mountains, female vocals" en
       - uses: actions/upload-artifact@v4
         with:
           name: probki-wav

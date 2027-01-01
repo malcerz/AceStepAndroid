@@ -1,7 +1,7 @@
 // Test na komputerze z prawdziwymi modelami, które pobiera aplikacja:
 //  1. każdy tensor każdego GGUF ma typ, który backend Hexagon potrafi policzyć,
 //  2. cały potok tekst -> WAV działa i daje dźwięk, a nie ciszę ani NaN.
-// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav> [simple]
+// Użycie: host_test <text_enc> <lm> <dit> <vae> <out.wav> [simple|lyrics] [opis] [język]
 
 #include <audiogen-cpp/acestep/engine.h>
 
@@ -54,7 +54,8 @@ int main(int argc, char ** argv) {
             p.caption     = "pogodna piosenka o jeździe rowerem przez góry";
             p.lyrics.clear();
         }
-        p.vocal_language = "pl";
+        if (argc > 7) p.caption = argv[7];
+        p.vocal_language = argc > 8 ? argv[8] : "pl";
         p.duration       = 10.0f;
         p.seed           = 42;
         const auto r = engine->generate(p);
