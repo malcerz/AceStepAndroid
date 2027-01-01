@@ -9,7 +9,7 @@ permissions:
 jobs:
   ui:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,6 +21,7 @@ jobs:
           gh run download $RUN -R $GITHUB_REPOSITORY -n jniLibs -D jl
           for f in acestep_jni qvac-ggml-hexagon qvac-ggml-opencl ggml-base ggml; do echo "== $f"; readelf -dW jl/arm64-v8a/lib$f.so | grep -E 'NEEDED|SONAME'; done
           readelf -hW jl/arm64-v8a/libggml-htp-v81.so | grep -E 'Machine|Class'
+          mkdir m; for f in Qwen3-Embedding-0.6B-Q8_0 acestep-5Hz-lm-0.6B-Q8_0 acestep-v15-turbo-Q8_0 vae-BF16; do curl -fsSL -o m/$f.gguf https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a/$f.gguf; done
           sudo apt-get update -q >/dev/null; sudo apt-get install -yq imagemagick >/dev/null
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
@@ -30,6 +31,7 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_7
-          ram-size: 4096M
-          disk-size: 12000M
+          ram-size: 7168M
+          cores: 4
+          disk-size: 14000M
           script: python3 uicheck.py
