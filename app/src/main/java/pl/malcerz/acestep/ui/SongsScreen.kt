@@ -1,6 +1,8 @@
 package pl.malcerz.acestep.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +54,12 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
     var details by remember { mutableStateOf<Song?>(null) }
     var deleting by remember { mutableStateOf<Song?>(null) }
     val context = LocalContext.current
+    var exporting by remember { mutableStateOf<Song?>(null) }
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val song = exporting
+        exporting = null
+        if (uri != null && song != null) vm.exportSong(song, uri)
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -81,6 +89,7 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
                     context.startActivity(Intent.createChooser(send, "Udostępnij piosenkę"))
                 },
                 onExport = { vm.export(song) },
+                onExportJson = { exporting = song; exportFile.launch(vm.jsonName(song.title)) },
                 onDelete = { deleting = song },
             )
         }
@@ -97,7 +106,9 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
                         listOfNotNull(
                             song.bpm.takeIf { it > 0 }?.let { "$it BPM" },
                             song.keyscale.ifBlank { null },
+                            song.timesignature.takeIf { it > 0 }?.let { if (it == 6) "6/8" else "$it/4" },
                             "seed ${song.seed}",
+                            song.steps.takeIf { it > 0 }?.let { "$it kroków" },
                             song.backend.ifBlank { null },
                             song.models.ifBlank { null },
                         ).joinToString(", "),
@@ -130,7 +141,7 @@ fun SongsScreen(vm: MainViewModel, reuse: (Song) -> Unit) {
 private fun SongCard(
     song: Song, playback: Playback?,
     onPlay: () -> Unit, onSeek: (Int) -> Unit, onDetails: () -> Unit, onReuse: () -> Unit,
-    onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit,
+    onShare: () -> Unit, onExport: () -> Unit, onExportJson: () -> Unit, onDelete: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val playing = playback?.playing == true
@@ -160,6 +171,7 @@ private fun SongCard(
                         entry("Użyj tych ustawień", onReuse)
                         entry("Udostępnij", onShare)
                         entry("Zapisz w Muzyce", onExport)
+                        entry("Zapisz ustawienia (JSON)", onExportJson)
                         entry("Usuń", onDelete)
                     }
                 }

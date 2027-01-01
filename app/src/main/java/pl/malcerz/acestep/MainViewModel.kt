@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -16,23 +17,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import pl.malcerz.acestep.data.Composer
 import pl.malcerz.acestep.data.DownloadService
 import pl.malcerz.acestep.data.DownloadState
+import pl.malcerz.acestep.data.LmSampling
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.Preset
 import pl.malcerz.acestep.data.Ram
 import pl.malcerz.acestep.data.RamPeak
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
+import pl.malcerz.acestep.data.Synth
 import pl.malcerz.acestep.data.UpdateState
 import pl.malcerz.acestep.data.Updater
 import pl.malcerz.acestep.engine.Backend
+import pl.malcerz.acestep.engine.Composition
 import pl.malcerz.acestep.engine.EngineClient
 import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
+import pl.malcerz.acestep.engine.Expand
 import pl.malcerz.acestep.engine.GenerationRequest
+import java.io.IOException
 
 data class Form(
-    /** true: LM sam pisze tekst i aranżację na podstawie krótkiego opisu. */
+    /** true: z krótkiego opisu kompozytor pisze całą piosenkę do edycji. */
     val simple: Boolean = false,
     val instrumental: Boolean = false,
     val caption: String = "",
@@ -42,12 +50,18 @@ data class Form(
     val bpm: String = "",
     val keyscale: String = "",
     val seed: String = "",
+    val timesignature: String = "",
+    /** Puste = tyle, ile zaleca model. */
+    val steps: String = "",
+    val sampling: LmSampling = LmSampling(),
+    /** Kompozycja wczytana z JSON; pusta = ułoży ją kompozytor. */
+    val audioCodes: List<Int> = emptyList(),
 )
 
 data class Settings(
     val backend: Backend = Backend.NPU,
-    val largeLm: Boolean = true,
-    val xlDit: Boolean = false,
+    val composer: Composer = Composer.MEDIUM,
+    val synth: Synth = Synth.TURBO,
     val keepLoaded: Boolean = false,
 )
 
@@ -79,8 +93,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow(
         Settings(
             backend = Backend.entries.firstOrNull { it.name == prefs.getString("backend", null) } ?: Backend.NPU,
-            largeLm = prefs.getBoolean("largeLm", true),
-            xlDit = prefs.getBoolean("xlDit", false),
+            // Do wersji 0.3.0 były tu dwa przełączniki.
+            composer = Composer.entries.firstOrNull { it.name == prefs.getString("composer", null) }
+                ?: if (prefs.getBoolean("largeLm", true)) Composer.MEDIUM else Composer.SMALL,
+            synth = Synth.entries.firstOrNull { it.name == prefs.getString("synth", null) }
+                ?: if (prefs.getBoolean("xlDit", false)) Synth.XL_TURBO else Synth.TURBO,
             keepLoaded = prefs.getBoolean("keepLoaded", false),
         ),
     )
@@ -109,6 +126,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _startedAt = MutableStateFlow(0L)
     val startedAt: StateFlow<Long> = _startedAt
 
+    /** Formularz sprzed ostatniego rozszerzenia albo wczytania pliku. */
+    private val _undo = MutableStateFlow<Form?>(null)
+    val undoForm: StateFlow<Form?> = _undo
+
     private val _ram = MutableStateFlow(Ram.read(app))
     val ram: StateFlow<Ram> = _ram
 
@@ -130,6 +151,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _ramPeak.value = RamPeak.from(Ram.read(app))
                 }
                 wasRunning = running
+                if (state is EngineState.Composed) {
+                    apply(state.result)
+                    client.dismiss()
+                }
                 if (!running) refreshSongs()
             }
         }
@@ -187,8 +212,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val s = _settings.value
         prefs.edit {
             putString("backend", s.backend.name)
-            putBoolean("largeLm", s.largeLm)
-            putBoolean("xlDit", s.xlDit)
+            putString("composer", s.composer.name)
+            putString("synth", s.synth.name)
             putBoolean("keepLoaded", s.keepLoaded)
         }
         if (before.keepLoaded && s != before) client.release()
@@ -196,39 +221,150 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun generate() {
         val f = _form.value
-        val s = _settings.value
+        if (f.simple) return expand(Expand.SONG)
         if (f.caption.isBlank()) return show("Opisz najpierw, jaka ma być muzyka.")
-        val ownLyrics = !f.simple && !f.instrumental
-        if (ownLyrics && f.lyrics.isBlank()) return show("Wpisz tekst piosenki albo włącz tryb instrumentalny.")
+        if (!f.instrumental && f.lyrics.isBlank()) return show("Wpisz tekst piosenki albo włącz tryb instrumentalny.")
+        start(null)
+    }
+
+    /** Kompozytor pisze tekst do pól formularza; utwór powstaje dopiero po dotknięciu Generuj. */
+    fun expand(target: Expand) {
+        val f = _form.value
+        if (f.caption.isBlank() && (target != Expand.LYRICS || f.lyrics.isBlank())) {
+            return show("Najpierw wpisz krótki opis.")
+        }
+        start(target)
+    }
+
+    private fun start(expand: Expand?) {
+        val f = _form.value
+        val s = _settings.value
         if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
-        if (models.missing(s.largeLm, s.xlDit).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
+        if (models.missing(s.composer, s.synth).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
         stopPlayback()
         client.generate(
             GenerationRequest(
-                caption = f.caption.trim(),
+                caption = if (expand == null) f.caption else f.caption.trim(),
                 lyrics = when {
                     f.instrumental -> GenerationRequest.INSTRUMENTAL
-                    f.simple -> ""
+                    expand == Expand.SONG -> ""
+                    expand == null -> f.lyrics
                     else -> f.lyrics.trim()
                 },
                 language = if (f.instrumental) "" else f.language,
                 keyscale = f.keyscale,
+                timesignature = f.timesignature,
                 durationSeconds = f.duration,
                 bpm = f.bpm.toIntOrNull()?.coerceIn(30, 300) ?: 0,
-                seed = f.seed.toLongOrNull()?.takeIf { it in 0..0xFFFFFFFFL } ?: -1,
-                simpleMode = f.simple,
+                // Każde rozszerzenie ma dać inną propozycję, nawet przy stałym seedzie utworu.
+                seed = f.seed.toLongOrNull()?.takeIf { expand == null && it in 0..0xFFFFFFFFL } ?: -1,
+                steps = f.steps.toIntOrNull()?.coerceIn(1, 200) ?: 0,
+                sampling = f.sampling,
+                audioCodes = if (expand == null) f.audioCodes else emptyList(),
                 backend = s.backend,
-                largeLm = s.largeLm,
-                xlDit = s.xlDit,
+                composer = s.composer,
+                synth = s.synth,
                 keepLoaded = s.keepLoaded,
+                expand = expand,
             ),
         )
+    }
+
+    private fun apply(c: Composition) = replaceForm { f ->
+        val instrumental = c.lyrics.trim().equals(GenerationRequest.INSTRUMENTAL, ignoreCase = true)
+        val lyrics = if (instrumental) "" else c.lyrics
+        f.copy(
+            simple = false,
+            instrumental = if (c.target == Expand.SONG) instrumental else f.instrumental,
+            caption = if (c.target == Expand.LYRICS) f.caption else c.caption,
+            lyrics = if (c.target == Expand.CAPTION) f.lyrics else lyrics.ifBlank { f.lyrics },
+            // Jak w wersji komputerowej: rozszerzenie wypełnia też tempo, tonację, metrum i język.
+            bpm = if (c.bpm > 0) c.bpm.toString() else f.bpm,
+            keyscale = Preset.normalizeKey(c.keyscale).ifEmpty { f.keyscale },
+            timesignature = c.timesignature.ifEmpty { f.timesignature },
+            language = c.language.takeIf { !f.instrumental && it.isNotEmpty() && it != "unknown" } ?: f.language,
+            audioCodes = emptyList(),
+        )
+    }
+
+    /** Podmienia formularz tak, żeby dało się to cofnąć. */
+    private fun replaceForm(change: (Form) -> Form) {
+        _undo.value = _form.value
+        updateForm(change)
+    }
+
+    fun undo() {
+        val previous = _undo.value ?: return
+        _undo.value = null
+        updateForm { previous }
+    }
+
+    private fun fill(f: Form, p: Preset) = f.copy(
+        simple = false, instrumental = p.instrumental, caption = p.caption, lyrics = p.lyrics, language = p.language,
+        duration = if (p.durationSeconds > 0) p.durationSeconds.coerceIn(MIN_DURATION, MAX_DURATION) else f.duration,
+        bpm = if (p.bpm > 0) p.bpm.toString() else "", keyscale = p.keyscale, timesignature = p.timesignature,
+        seed = if (p.seed >= 0) p.seed.toString() else "",
+        // Kroki równe zaleceniom modelu zostawiamy puste, żeby zmiana modelu dobrała własne.
+        steps = if (p.steps > 0 && Synth.entries.none { it.steps == p.steps }) p.steps.toString() else "",
+        sampling = p.sampling, audioCodes = p.audioCodes,
+    )
+
+    fun importJson(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw IOException("nie można otworzyć pliku")
+                    val bytes = stream.use { it.readNBytes(JSON_LIMIT + 1) }
+                    require(bytes.size <= JSON_LIMIT) { "Ten plik jest za duży na ustawienia utworu." }
+                    Preset.fromJson(bytes.decodeToString())
+                }
+            }
+            result.fold(
+                { p ->
+                    replaceForm { f -> fill(f, p) }
+                    show(
+                        if (p.durationSeconds > MAX_DURATION) "Wczytano. Długość skrócona do limitu telefonu (${MAX_DURATION / 60} min)."
+                        else "Wczytano ustawienia utworu.",
+                    )
+                },
+                { show("Nie udało się wczytać: ${it.message}") },
+            )
+        }
+    }
+
+    fun exportForm(uri: Uri) {
+        val f = _form.value
+        val s = _settings.value
+        val preset = Preset(
+            caption = f.caption, lyrics = f.lyrics, instrumental = f.instrumental, language = f.language,
+            bpm = f.bpm.toIntOrNull() ?: 0, keyscale = f.keyscale, timesignature = f.timesignature,
+            durationSeconds = f.duration, seed = f.seed.toLongOrNull() ?: -1, steps = f.steps.toIntOrNull() ?: 0,
+            sampling = f.sampling, audioCodes = f.audioCodes,
+        )
+        writeJson(uri, preset.toJson(s.synth, s.composer))
+    }
+
+    fun exportSong(song: Song, uri: Uri) = writeJson(uri, song.toPreset().toJson(song.synth, song.composer))
+    fun jsonName(title: String) = songStore.safeName(title) + ".json"
+
+    private fun writeJson(uri: Uri, json: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+                        ?: throw IOException("nie można otworzyć pliku")
+                    out.use { it.write(json.encodeToByteArray()) }
+                }
+            }
+            show(result.fold({ "Zapisano ustawienia JSON." }, { "Zapis nie powiódł się: ${it.message}" }))
+        }
     }
 
     fun cancel() = client.cancel()
     fun dismissEngine() = client.dismiss()
 
-    fun startDownload() = _settings.value.let { DownloadService.start(getApplication(), it.largeLm, it.xlDit) }
+    fun startDownload() = _settings.value.let { DownloadService.start(getApplication(), it.composer, it.synth) }
     fun stopDownload() = DownloadService.stop(getApplication())
     fun deleteModel(spec: ModelStore.Spec) {
         models.delete(spec)
@@ -309,17 +445,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun shareUri(song: Song) = songStore.shareUri(song)
 
-    fun reuse(song: Song) = updateForm {
-        val instrumental = song.lyrics.trim().equals(GenerationRequest.INSTRUMENTAL, ignoreCase = true)
-        it.copy(
-            simple = false, instrumental = instrumental,
-            caption = song.caption.ifBlank { song.prompt },
-            lyrics = if (instrumental) "" else song.lyrics,
-            language = song.language.ifBlank { it.language },
-            duration = song.durationSeconds.coerceIn(MIN_DURATION, MAX_DURATION),
-            bpm = if (song.bpm > 0) song.bpm.toString() else "",
-            keyscale = song.keyscale, seed = song.seed.toString(),
-        )
+    /** Te same ustawienia i seed, ale bez zapisanej kompozycji: kompozytor ułoży ją ponownie. */
+    fun reuse(song: Song) = replaceForm { f ->
+        fill(f, song.toPreset().copy(audioCodes = emptyList())).let { it.copy(language = it.language.ifBlank { f.language }) }
     }
 
     fun logFile() = EngineService.logFile(getApplication())
@@ -339,6 +467,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val MIN_DURATION = 10
         const val MAX_DURATION = 240
+        private const val JSON_LIMIT = 2_000_000
         private const val LOG_CHARS = 40_000
     }
 }

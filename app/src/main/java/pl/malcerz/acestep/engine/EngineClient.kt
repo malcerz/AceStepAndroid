@@ -18,6 +18,7 @@ sealed interface EngineState {
     data object Idle : EngineState
     data class Running(val stage: String, val step: Int, val total: Int) : EngineState
     data class Done(val songId: String) : EngineState
+    data class Composed(val result: Composition) : EngineState
     data class Failed(val message: String) : EngineState
 }
 
@@ -42,6 +43,7 @@ class EngineClient(private val context: Context) {
                 )
             }
             Msg.DONE -> finish(EngineState.Done(msg.data.getString("id").orEmpty()))
+            Msg.COMPOSED -> finish(EngineState.Composed(Composition.from(msg.data)))
             Msg.CANCELLED -> finish(EngineState.Idle)
             Msg.FAILED -> finish(EngineState.Failed(msg.data.getString("error").orEmpty()))
         }

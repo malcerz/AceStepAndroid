@@ -1,6 +1,9 @@
 package pl.malcerz.acestep.engine
 
 import android.os.Bundle
+import pl.malcerz.acestep.data.Composer
+import pl.malcerz.acestep.data.LmSampling
+import pl.malcerz.acestep.data.Synth
 
 enum class Backend(val id: String, val label: String, val note: String) {
     NPU("hexagon", "NPU (Hexagon)", "Najszybszy, zalecany"),
@@ -8,35 +11,82 @@ enum class Backend(val id: String, val label: String, val note: String) {
     CPU("cpu", "CPU", "Najwolniejszy, do porównań"),
 }
 
+/** Co kompozytor ma napisać bez generowania dźwięku. Odpowiada przyciskom wersji komputerowej. */
+enum class Expand {
+    /** Enhance Caption. */
+    CAPTION,
+    /** Enhance Lyrics. */
+    LYRICS,
+    /** Create Sample: cała piosenka z krótkiego opisu. */
+    SONG,
+}
+
+data class Composition(
+    val target: Expand, val caption: String, val lyrics: String, val keyscale: String, val language: String,
+    val bpm: Int, val timesignature: String,
+) {
+    fun toBundle() = Bundle().apply {
+        putString("target", target.name)
+        putString("caption", caption)
+        putString("lyrics", lyrics)
+        putString("keyscale", keyscale)
+        putString("language", language)
+        putInt("bpm", bpm)
+        putString("timesignature", timesignature)
+    }
+
+    companion object {
+        fun from(b: Bundle) = Composition(
+            Expand.valueOf(b.getString("target").orEmpty()), b.getString("caption").orEmpty(),
+            b.getString("lyrics").orEmpty(), b.getString("keyscale").orEmpty(), b.getString("language").orEmpty(),
+            b.getInt("bpm"), b.getString("timesignature").orEmpty(),
+        )
+    }
+}
+
 data class GenerationRequest(
     val caption: String,
-    /** Puste w trybie prostym: tekst pisze wtedy model językowy. */
     val lyrics: String,
+    /** Pusty = wybierze model. */
     val language: String,
     val keyscale: String,
+    val timesignature: String,
     val durationSeconds: Int,
     val bpm: Int,
     /** Ujemny = losowy. */
     val seed: Long,
-    val simpleMode: Boolean,
+    /** 0 = tyle, ile zaleca model. */
+    val steps: Int,
+    val sampling: LmSampling,
+    /** Niepuste = gotowa kompozycja, kompozytor nie jest potrzebny. */
+    val audioCodes: List<Int>,
     val backend: Backend,
-    val largeLm: Boolean,
-    val xlDit: Boolean,
+    val composer: Composer,
+    val synth: Synth,
     val keepLoaded: Boolean,
+    /** null = generowanie utworu. */
+    val expand: Expand? = null,
 ) {
     fun toBundle() = Bundle().apply {
         putString("caption", caption)
         putString("lyrics", lyrics)
         putString("language", language)
         putString("keyscale", keyscale)
+        putString("timesignature", timesignature)
         putInt("duration", durationSeconds)
         putInt("bpm", bpm)
         putLong("seed", seed)
-        putBoolean("simple", simpleMode)
+        putInt("steps", steps)
+        putDouble("temperature", sampling.temperature)
+        putDouble("topP", sampling.topP)
+        putInt("topK", sampling.topK)
+        putDouble("cfg", sampling.cfgScale)
+        putIntArray("codes", audioCodes.toIntArray())
         putString("backend", backend.name)
-        putBoolean("largeLm", largeLm)
-        putBoolean("xlDit", xlDit)
+        putString("composer", composer.name)
+        putString("synth", synth.name)
         putBoolean("keep", keepLoaded)
+        putString("expand", expand?.name)
     }
 
     companion object {
@@ -47,14 +97,18 @@ data class GenerationRequest(
             lyrics = b.getString("lyrics").orEmpty(),
             language = b.getString("language").orEmpty(),
             keyscale = b.getString("keyscale").orEmpty(),
+            timesignature = b.getString("timesignature").orEmpty(),
             durationSeconds = b.getInt("duration"),
             bpm = b.getInt("bpm"),
             seed = b.getLong("seed"),
-            simpleMode = b.getBoolean("simple"),
+            steps = b.getInt("steps"),
+            sampling = LmSampling(b.getDouble("temperature"), b.getDouble("topP"), b.getInt("topK"), b.getDouble("cfg")),
+            audioCodes = b.getIntArray("codes")?.toList().orEmpty(),
             backend = Backend.valueOf(b.getString("backend") ?: Backend.NPU.name),
-            largeLm = b.getBoolean("largeLm"),
-            xlDit = b.getBoolean("xlDit"),
+            composer = Composer.valueOf(b.getString("composer") ?: Composer.MEDIUM.name),
+            synth = Synth.valueOf(b.getString("synth") ?: Synth.TURBO.name),
             keepLoaded = b.getBoolean("keep"),
+            expand = b.getString("expand")?.let(Expand::valueOf),
         )
     }
 }
@@ -69,4 +123,5 @@ object Msg {
     const val DONE = 11
     const val CANCELLED = 12
     const val FAILED = 13
+    const val COMPOSED = 14
 }

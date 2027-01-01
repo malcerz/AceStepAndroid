@@ -45,8 +45,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import pl.malcerz.acestep.MainViewModel
+import pl.malcerz.acestep.data.Composer
 import pl.malcerz.acestep.data.DownloadState
 import pl.malcerz.acestep.data.ModelStore
+import pl.malcerz.acestep.data.Synth
 import pl.malcerz.acestep.data.formatBytes
 import pl.malcerz.acestep.engine.Backend
 import pl.malcerz.acestep.engine.EngineState
@@ -80,19 +82,25 @@ fun ModelsScreen(vm: MainViewModel) {
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        SwitchRow(
-            "Większy kompozytor (1.7B)",
-            "Lepsze teksty i aranżacje, wolniejszy. Dodatkowe ${formatBytes(ModelStore.LM_LARGE.bytes)}.",
-            settings.largeLm, enabled = idle,
-        ) { on -> vm.updateSettings { it.copy(largeLm = on) } }
+        Text("Kompozytor", style = MaterialTheme.typography.titleLarge)
+        Column {
+            Composer.entries.forEach { c ->
+                ChoiceRow(c.label, "${c.note}. ${formatBytes(c.spec.bytes)}", settings.composer == c, idle) {
+                    vm.updateSettings { it.copy(composer = c) }
+                }
+            }
+        }
+        Text("Synteza dźwięku", style = MaterialTheme.typography.titleLarge)
+        Column {
+            Synth.entries.forEach { d ->
+                ChoiceRow(d.label, "${d.note}. ${formatBytes(d.spec.bytes)}", settings.synth == d, idle) {
+                    vm.updateSettings { it.copy(synth = d) }
+                }
+            }
+        }
 
-        SwitchRow(
-            "Większy model dźwięku (DiT XL)",
-            "Bogatsze brzmienie, ale dłuższe generowanie i więcej RAM-u. Pobranie: ${formatBytes(ModelStore.DIT_XL.bytes)}.",
-            settings.xlDit, enabled = idle,
-        ) { on -> vm.updateSettings { it.copy(xlDit = on) } }
-
-        val required = ModelStore.required(settings.largeLm, settings.xlDit)
+        Text("Pliki", style = MaterialTheme.typography.titleLarge)
+        val required = ModelStore.required(settings.composer, settings.synth)
         Column {
             ModelStore.ALL.filter { it in required || it.fileName in ready }.forEach { spec ->
                 val present = spec.fileName in ready
@@ -175,23 +183,16 @@ fun ModelsScreen(vm: MainViewModel) {
         )
         Column {
             Backend.entries.forEach { backend ->
-                val select = { vm.updateSettings { it.copy(backend = backend) } }
-                Row(
-                    Modifier.fillMaxWidth().clickable(enabled = idle, onClick = select).padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = settings.backend == backend, onClick = select, enabled = idle)
-                    Column {
-                        Text(backend.label, style = MaterialTheme.typography.bodyLarge)
-                        Text(backend.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                ChoiceRow(backend.label, backend.note, settings.backend == backend, idle) {
+                    vm.updateSettings { it.copy(backend = backend) }
                 }
             }
         }
         SwitchRow(
             "Trzymaj modele w pamięci",
-            if (settings.xlDit) "Kolejne piosenki ruszają szybciej, ale z DiT XL zajęte zostaje około 8 GB RAM. Android może wtedy przerwać generowanie."
-            else "Kolejne piosenki ruszają szybciej, ale zajęte zostaje około 5 GB RAM.",
+            "Kolejne piosenki ruszają szybciej, ale zajęte zostaje około " +
+                "${formatBytes(required.sumOf { it.bytes } + 500_000_000L)} RAM." +
+                if (settings.synth != Synth.TURBO || settings.composer == Composer.LARGE) " Przy dużych modelach Android może przerwać generowanie." else "",
             settings.keepLoaded, enabled = idle,
         ) { on -> vm.updateSettings { it.copy(keepLoaded = on) } }
 
@@ -250,5 +251,19 @@ fun ModelsScreen(vm: MainViewModel) {
             confirmButton = { TextButton(onClick = { vm.deleteModel(spec); deleting = null }) { Text("Usuń") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Anuluj") } },
         )
+    }
+}
+
+@Composable
+private fun ChoiceRow(title: String, note: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onSelect).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onSelect, enabled = enabled)
+        Column {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
