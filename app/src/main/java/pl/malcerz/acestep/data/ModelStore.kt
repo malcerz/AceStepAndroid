@@ -1,6 +1,7 @@
 package pl.malcerz.acestep.data
 
 import android.content.Context
+import android.os.Environment
 import java.io.File
 
 /** Pliki GGUF z https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF (MIT). */
@@ -10,11 +11,20 @@ class ModelStore(context: Context) {
         val url get() = "$BASE_URL/$fileName"
     }
 
-    val dir = File(context.filesDir, "models").apply { mkdirs() }
+    /** Jawny folder w pamięci telefonu. Przeżywa odinstalowanie aplikacji. */
+    val dir = File(Environment.getExternalStorageDirectory(), FOLDER)
+
+    /** Tu modele trzymała wersja 0.1.0. */
+    private val legacyDir = File(context.filesDir, "models")
+
+    fun hasAccess() = Environment.isExternalStorageManager()
 
     fun file(spec: Spec) = File(dir, spec.fileName)
     fun partial(spec: Spec) = File(dir, spec.fileName + ".part")
     fun isReady(spec: Spec) = file(spec).length() == spec.bytes
+    fun legacy(spec: Spec) = File(legacyDir, spec.fileName)
+    /** Pobrany przez wersję 0.1.0 i jeszcze nieprzeniesiony do [dir]. */
+    fun isLegacy(spec: Spec) = !isReady(spec) && legacy(spec).length() == spec.bytes
     fun missing(largeLm: Boolean) = required(largeLm).filterNot(::isReady)
 
     fun delete(spec: Spec) {
@@ -22,7 +32,14 @@ class ModelStore(context: Context) {
         partial(spec).delete()
     }
 
+    /** Usuwa z prywatnego folderu to, co jest już w [dir], oraz niedokończone pobrania. */
+    fun cleanLegacy() {
+        ALL.filter(::isReady).forEach { legacy(it).delete() }
+        legacyDir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
+    }
+
     companion object {
+        const val FOLDER = "Modele/Music"
         private const val BASE_URL = "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a"
 
         val TEXT_ENCODER = Spec("Qwen3-Embedding-0.6B-Q8_0.gguf", "Koder tekstu", 784_144_960L, "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321")

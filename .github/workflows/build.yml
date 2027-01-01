@@ -56,21 +56,20 @@ jobs:
           java-version: '17'
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
       - uses: gradle/actions/setup-gradle@v4
-      # Stały klucz debug między buildami, żeby aktualizacja nie wymagała odinstalowania (i ponownego pobierania modeli).
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-keystore-v1
-      - name: Klucz podpisu z sekretów (opcjonalny)
+      # Inny klucz uniemożliwiłby aktualizację, więc bez sekretów build się nie udaje.
+      # Wyjątek: pull requesty z forków, bo GitHub nie daje im sekretów.
+      - name: Klucz podpisu z sekretów
         env:
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           SIGN_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           SIGN_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SIGN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::notice::Brak sekretu KEYSTORE_BASE64: APK podpisany kluczem debug."
-            exit 0
+            if [ "$FORK" = true ]; then echo "::notice::Fork bez sekretów: APK podpisany kluczem debug."; exit 0; fi
+            echo "::error::Brak sekretu KEYSTORE_BASE64."
+            exit 1
           fi
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
           {
@@ -85,7 +84,7 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
           unzip -l "$APK" 'lib/*' | tee libs.txt
-          for f in libacestep_jni libggml libggml-base libqvac-ggml-cpu libqvac-ggml-hexagon libqvac-ggml-opencl libggml-htp-v81; do
+          for f in libacestep_jni libqvac-speech-ggml libqvac-speech-ggml-base libqvac-speech-ggml-cpu libqvac-speech-ggml-hexagon libqvac-speech-ggml-opencl libggml-htp-v81; do
             grep -q "/$f.so" libs.txt || { echo "::error::Brak $f.so w APK"; exit 1; }
           done
           cp "$APK" AceStepAndroid.apk

@@ -83,6 +83,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _readyModels = MutableStateFlow<Set<String>>(emptySet())
     val readyModels: StateFlow<Set<String>> = _readyModels
 
+    /** Modele z wersji 0.1.0 czekające na przeniesienie do Modele/Music. */
+    private val _legacyModels = MutableStateFlow<Set<String>>(emptySet())
+    val legacyModels: StateFlow<Set<String>> = _legacyModels
+
+    private val _storageAccess = MutableStateFlow(models.hasAccess())
+    val storageAccess: StateFlow<Boolean> = _storageAccess
+
     private val _playback = MutableStateFlow<Playback?>(null)
     val playback: StateFlow<Playback?> = _playback
 
@@ -127,7 +134,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { _songs.value = withContext(Dispatchers.IO) { songStore.list() } }
     }
 
-    private fun refreshModels() {
+    /** Także po powrocie z ustawień systemowych albo menedżera plików. */
+    fun refreshModels() {
+        _storageAccess.value = models.hasAccess()
+        _legacyModels.value = ModelStore.ALL.filter(models::isLegacy).map { it.fileName }.toSet()
         _readyModels.value = ModelStore.ALL.filter(models::isReady).map { it.fileName }.toSet()
     }
 
@@ -162,6 +172,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (f.caption.isBlank()) return show("Opisz najpierw, jaka ma być muzyka.")
         val ownLyrics = !f.simple && !f.instrumental
         if (ownLyrics && f.lyrics.isBlank()) return show("Wpisz tekst piosenki albo włącz tryb instrumentalny.")
+        if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
         if (models.missing(s.largeLm).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
         stopPlayback()
         client.generate(

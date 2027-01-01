@@ -1,7 +1,10 @@
 package pl.malcerz.acestep.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import pl.malcerz.acestep.MainViewModel
@@ -51,6 +55,8 @@ import pl.malcerz.acestep.engine.EngineState
 fun ModelsScreen(vm: MainViewModel) {
     val ready by vm.readyModels.collectAsStateWithLifecycle()
     val download by vm.download.collectAsStateWithLifecycle()
+    val legacy by vm.legacyModels.collectAsStateWithLifecycle()
+    val access by vm.storageAccess.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val engine by vm.engine.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -59,11 +65,20 @@ fun ModelsScreen(vm: MainViewModel) {
     var deleting by remember { mutableStateOf<ModelStore.Spec?>(null) }
     val idle = engine !is EngineState.Running && download !is DownloadState.Running
 
+    LifecycleResumeEffect(Unit) {
+        vm.refreshModels()
+        onPauseOrDispose {}
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("Modele", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Folder w pamięci telefonu: ${ModelStore.FOLDER}. Modele zostają tam także po odinstalowaniu aplikacji.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         SwitchRow(
             "Większy kompozytor (1.7B)",
@@ -112,7 +127,29 @@ fun ModelsScreen(vm: MainViewModel) {
             }
             else -> {
                 if (d is DownloadState.Failed) Text(d.message, color = MaterialTheme.colorScheme.error)
-                if (missing.isNotEmpty()) {
+                val toDownload = missing.filterNot { it.fileName in legacy }
+                if (!access) {
+                    Text("Aby czytać i zapisywać modele w tym folderze, aplikacja potrzebuje dostępu do wszystkich plików.")
+                    Button(
+                        onClick = {
+                            val app = Uri.fromParts("package", context.packageName, null)
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, app))
+                            } catch (_: ActivityNotFoundException) {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Zezwól na dostęp do plików") }
+                } else if (legacy.isNotEmpty()) {
+                    val moving = formatBytes(ModelStore.ALL.filter { it.fileName in legacy }.sumOf { it.bytes })
+                    Button(onClick = vm::startDownload, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            if (toDownload.isEmpty()) "Przenieś pobrane modele ($moving)"
+                            else "Przenieś ($moving) i pobierz (${formatBytes(toDownload.sumOf { it.bytes })})",
+                        )
+                    }
+                } else if (missing.isNotEmpty()) {
                     Button(onClick = vm::startDownload, modifier = Modifier.fillMaxWidth()) {
                         Text("Pobierz (${formatBytes(missing.sumOf { it.bytes })})")
                     }

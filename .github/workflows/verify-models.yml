@@ -19,7 +19,7 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq ninja-build
           scripts/fetch-sources.sh
-          cmake -S native-src/ggml-src/ggml -B b-ggml -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S native-src/ggml-src -B b-ggml -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$PWD/i-ggml"
           cmake --build b-ggml && cmake --install b-ggml
           cmake -S native -B b-app -G Ninja -DCMAKE_BUILD_TYPE=Release \
