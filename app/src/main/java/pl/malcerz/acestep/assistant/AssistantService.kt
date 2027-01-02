@@ -240,7 +240,8 @@ class AssistantService : Service() {
         }
         main.removeCallbacks(tokenFlush)
         logLine("generate: maxTokens=${request.maxTokens}, temp=${request.temperature}, " +
-            "topP=${request.topP}, topK=${request.topK}, seed=${request.seed}")
+            "topP=${request.topP}, topK=${request.topK}, seed=${request.seed}, " +
+            "gramatyka=${request.grammar.length} zn.")
         tick.run()
         if (!wakeLock.isHeld) wakeLock.acquire(WAKE_LOCK_MS)
         val seed = if (request.seed >= 0) request.seed else System.nanoTime()
@@ -249,6 +250,7 @@ class AssistantService : Service() {
                 val raw = NativeAssistant.generate(
                     handle,
                     request.prompt.encodeToByteArray(),
+                    request.grammar.encodeToByteArray(),
                     request.maxTokens,
                     request.temperature,
                     request.topP,

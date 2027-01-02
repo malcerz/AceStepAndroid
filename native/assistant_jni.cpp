@@ -20,11 +20,15 @@
 //       /** Linie klucz=wartość: devices, model, layers, ctx, loadMs, availableDevices. */
 //       external fun backendInfo(handle: Long): ByteArray
 //       /** prompt: gotowy tekst z szablonem czatu (tokeny specjalne są rozpoznawane).
+//           grammar: gramatyka GBNF (root "root") wymuszająca kształt odpowiedzi,
+//           np. JSON projektu; pusta = brak ograniczeń. Jest pierwszym samplerem
+//           w łańcuchu, więc działa też przy greedy (temperature <= 0).
 //           Zwraca [tekst, statystyki klucz=wartość] albo null po anulowaniu;
-//           statystyki po anulowaniu czyta się przez stats(). Błąd = RuntimeException. */
-//       external fun generate(handle: Long, prompt: ByteArray, maxTokens: Int,
-//                             temperature: Float, topP: Float, topK: Int, seed: Long,
-//                             listener: Listener): Array<ByteArray>?
+//           statystyki po anulowaniu czyta się przez stats().
+//           Błąd (też wadliwa gramatyka) = RuntimeException. */
+//       external fun generate(handle: Long, prompt: ByteArray, grammar: ByteArray,
+//                             maxTokens: Int, temperature: Float, topP: Float, topK: Int,
+//                             seed: Long, listener: Listener): Array<ByteArray>?
 //       external fun cancel(handle: Long)
 //       /** Statystyki ostatniego generate (przed pierwszym: samo load). */
 //       external fun stats(handle: Long): ByteArray
@@ -264,8 +268,8 @@ JNI_FN(jbyteArray, backendInfo)(JNIEnv * env, jobject, jlong handle) {
 }
 
 JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray prompt_arg,
-                               jint max_tokens_arg, jfloat temperature, jfloat top_p, jint top_k,
-                               jlong seed, jobject listener) {
+                               jbyteArray grammar_arg, jint max_tokens_arg, jfloat temperature,
+                               jfloat top_p, jint top_k, jlong seed, jobject listener) {
     if (!handle) {
         throw_java(env, "generate bez wczytanego modelu (handle = 0)");
         return nullptr;
@@ -328,17 +332,23 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray p
             }
         };
 
-        // Prefill w kawałkach; cancel działa między kawałkami.
-        const auto t_prefill = Clock::now();
-        for (int pos = 0; pos < n_prompt; pos += 256) {
-            if (a->cancel) break;
-            const int n = std::min(256, n_prompt - pos);
-            process(tokens.data() + pos, n, pos, pos + n == n_prompt);
-        }
-        const double prefill_ms = ms_since(t_prefill);
-
+        // Sampler przed prefillem: wadliwa gramatyka ma paść od razu, a nie po
+        // drogim prefillu długiego promptu. Gramatyka idzie pierwsza w łańcuchu:
+        // maskuje tokeny spoza GBNF, a top_k/top_p/temp (albo greedy) wybierają
+        // już tylko spośród dozwolonych.
         auto sparams = llama_sampler_chain_default_params();
         sampler = llama_sampler_chain_init(sparams);
+        if (!sampler) throw std::runtime_error("llama_sampler_chain_init nie udało się");
+        const std::string grammar = to_string(env, grammar_arg);
+        if (!grammar.empty()) {
+            llama_sampler * grammar_sampler =
+                llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+            if (!grammar_sampler) {
+                throw std::runtime_error(
+                    "nie udało się wczytać gramatyki GBNF odpowiedzi (szczegóły w logu asystenta)");
+            }
+            llama_sampler_chain_add(sampler, grammar_sampler);
+        }
         if (temperature <= 0.0f) {
             llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
         } else {
@@ -349,6 +359,15 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray p
             llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature));
             llama_sampler_chain_add(sampler, llama_sampler_init_dist((uint32_t) seed));
         }
+
+        // Prefill w kawałkach; cancel działa między kawałkami.
+        const auto t_prefill = Clock::now();
+        for (int pos = 0; pos < n_prompt; pos += 256) {
+            if (a->cancel) break;
+            const int n = std::min(256, n_prompt - pos);
+            process(tokens.data() + pos, n, pos, pos + n == n_prompt);
+        }
+        const double prefill_ms = ms_since(t_prefill);
 
         jmethodID on_token = nullptr;
         if (listener) {

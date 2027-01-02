@@ -85,6 +85,7 @@ fun AceStepApp(vm: MainViewModel = viewModel()) {
     val snackbar = remember { SnackbarHostState() }
     val message by vm.message.collectAsStateWithLifecycle()
     val engine by vm.engine.collectAsStateWithLifecycle()
+    val openCreateTab by vm.openCreateTab.collectAsStateWithLifecycle()
 
     val update by vm.update.collectAsStateWithLifecycle()
 
@@ -103,6 +104,11 @@ fun AceStepApp(vm: MainViewModel = viewModel()) {
             vm.dismissEngine()
             tab = Tab.Songs
         }
+    }
+    // Zatwierdzony projekt asystenta ląduje w formularzu Twórz; licznik rośnie
+    // raz na zatwierdzenie, więc efekt nie przełącza zakładki przy rotacji.
+    LaunchedEffect(openCreateTab) {
+        if (openCreateTab > 0) tab = Tab.Create
     }
 
     Scaffold(

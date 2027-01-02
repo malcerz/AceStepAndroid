@@ -20,14 +20,23 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import pl.malcerz.acestep.assistant.AssistantBackendInfo
+import pl.malcerz.acestep.assistant.AssistantChat
 import pl.malcerz.acestep.assistant.AssistantClient
 import pl.malcerz.acestep.assistant.AssistantGenerateRequest
 import pl.malcerz.acestep.assistant.AssistantModel
 import pl.malcerz.acestep.assistant.AssistantModels
+import pl.malcerz.acestep.assistant.AssistantProject
+import pl.malcerz.acestep.assistant.AssistantProjectJson
 import pl.malcerz.acestep.assistant.AssistantPrompt
 import pl.malcerz.acestep.assistant.AssistantState
 import pl.malcerz.acestep.assistant.AssistantStats
+import pl.malcerz.acestep.assistant.ChatMessage
+import pl.malcerz.acestep.assistant.ChatRole
+import pl.malcerz.acestep.assistant.LyricsMode
+import pl.malcerz.acestep.assistant.ProjectParseResult
+import pl.malcerz.acestep.assistant.parseProject
 import pl.malcerz.acestep.data.Composer
 import pl.malcerz.acestep.data.DownloadService
 import pl.malcerz.acestep.data.DownloadState
@@ -79,6 +88,24 @@ data class Settings(
 
 data class Playback(val songId: String, val playing: Boolean, val positionMs: Int, val durationMs: Int)
 
+/** Co asystent właśnie robi; jeden strumień odpowiedzi obsługuje czat albo projekt, nigdy oba. */
+enum class AssistantWork { CHAT, PROJECT }
+
+/**
+ * Projekt utworu przygotowany przez asystenta, do edycji w podglądzie.
+ * [errors] to walidacja wersji wygenerowanej; UI przelicza ją na bieżąco po edycji.
+ * [ownLyrics] zostaje do sprawdzenia w UI, czy edytowany tekst nadal zachowuje
+ * słowa użytkownika (tryb [LyricsMode.OWN]). [revision] rośnie przy każdym nowym
+ * projekcie, żeby podgląd zresetował pola edycji.
+ */
+data class AssistantProjectState(
+    val project: AssistantProject,
+    val errors: List<String>,
+    val mode: LyricsMode,
+    val ownLyrics: String,
+    val revision: Int,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val songStore = SongStore(app)
@@ -91,12 +118,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val engine: StateFlow<EngineState> = client.state
 
-    // Asystent (spike): stan, streamowana odpowiedź, statystyki i backend dla UI.
+    // Asystent: stan procesu, streamowana odpowiedź, statystyki i backend dla UI.
+    // assistantAnswer to surowy strumień bieżącego generowania: w czacie pokazuje
+    // się jako bąbelek, przy projekcie UI pokazuje tylko postęp, nigdy surowy JSON.
     val assistant: StateFlow<AssistantState> = assistantClient.state
     val assistantAnswer: StateFlow<String> = assistantClient.answer
     val assistantStats: StateFlow<AssistantStats?> = assistantClient.stats
     val assistantBackendInfo: StateFlow<AssistantBackendInfo?> = assistantClient.backendInfo
+    /** Qwen3-4B pierwszy (domyślny), Bielik drugi; wybór ręczny, bez auto-doboru wg języka. */
     val assistantModels: List<AssistantModel> = AssistantModels.ALL
+
+    /** Historia rozmowy; zapisywana w filesDir/assistant/chat.json, przetrwa restart. */
+    private val _chatMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages
+
+    /** Bieżąca praca asystenta (CHAT = pisze odpowiedź, PROJECT = przygotowuje projekt). */
+    private val _assistantWork = MutableStateFlow<AssistantWork?>(null)
+    val assistantWork: StateFlow<AssistantWork?> = _assistantWork
+
+    /** Projekt do edycji i zatwierdzenia; null, gdy żaden nie czeka. */
+    private val _assistantProject = MutableStateFlow<AssistantProjectState?>(null)
+    val assistantProject: StateFlow<AssistantProjectState?> = _assistantProject
+
+    /** Komunikat o przycięciu starszych tur historii do budżetu kontekstu. */
+    private val _chatTrimNotice = MutableStateFlow<String?>(null)
+    val chatTrimNotice: StateFlow<String?> = _chatTrimNotice
+
+    /**
+     * Sygnał przełączenia na zakładkę Twórz po zatwierdzeniu projektu; licznik,
+     * więc App.kt reaguje raz na każde zatwierdzenie, także po rotacji ekranu.
+     */
+    private val _openCreateTab = MutableStateFlow(0)
+    val openCreateTab: StateFlow<Int> = _openCreateTab
+
+    private val assistantDir = File(app.filesDir, "assistant")
+    private val chatFile = File(assistantDir, "chat.json")
+    private val projectFile = File(assistantDir, "project.json")
+    private val pendingFile = File(assistantDir, "pending.json")
+
+    /** Baza wiedzy z assetów; wczytywana raz, pusta, gdy assetu nie da się odczytać. */
+    private var knowledgeCache: String? = null
+
+    // Bieżące generowanie: rozróżnienie czat/projekt i faza, żeby kolektor stanu
+    // finalizował dokładnie raz, także po podpięciu do trwającej pracy (restart UI).
+    private var generationStarted = false
+    private var orchestrated = false
+    private var userCancelled = false
+    private var pendingRequest: AssistantGenerateRequest? = null
+    private var pendingMode: LyricsMode? = null
+    private var pendingOwnLyrics = ""
+    private var pendingAttempt = 0
+    private var projectRevision = 0
 
     private val _selectedAssistantModel = MutableStateFlow(
         AssistantModels.byId(prefs.getString("assistantModel", null)),
@@ -203,8 +275,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refresh()
+        // Historia i niedokończona praca asystenta z dysku, zanim podepniemy się
+        // do trwającego generowania: finalizacja po restarcie UI potrzebuje obu,
+        // a streamowana odpowiedź nie może zdublować wiadomości z historii.
+        loadAssistantChat()
+        val restoredWork = restorePendingWork()
         client.attachIfRunning()
         assistantClient.attachIfRunning()
+        viewModelScope.launch { assistant.collect { onAssistantState(it) } }
+        if (restoredWork) {
+            // Podpięcie do usługi jest asynchroniczne; dopiero gdy po chwili stan
+            // nadal jest Idle, praca naprawdę zginęła razem z poprzednim UI
+            // (generowanie skończyło się albo proces umarł, gdy nas nie było).
+            viewModelScope.launch {
+                delay(ATTACH_GRACE_MS)
+                if (_assistantWork.value != null && !generationStarted && !orchestrated &&
+                    assistant.value is AssistantState.Idle
+                ) {
+                    abortWork(
+                        if (_assistantWork.value == AssistantWork.PROJECT) {
+                            "Poprzednie przygotowanie projektu nie dokończyło się. " +
+                                "Rozmowa została w historii — przygotuj projekt jeszcze raz."
+                        } else {
+                            "Poprzednia odpowiedź asystenta nie dokończyła się. " +
+                                "Wiadomość została w historii — dotknij Ponów, żeby spróbować jeszcze raz."
+                        },
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             var wasRunning = false
             engine.collect { state ->
@@ -532,9 +631,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshModels()
     }
 
-    // --- Asystent (spike) ---
+    // --- Asystent: model, czat i projekt utworu ---
 
     fun selectAssistantModel(model: AssistantModel) {
+        if (_assistantWork.value != null) {
+            return show("Poczekaj, aż asystent skończy bieżącą pracę, albo ją przerwij.")
+        }
         _selectedAssistantModel.value = model
         prefs.edit { putString("assistantModel", model.id) }
     }
@@ -548,6 +650,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         DownloadService.startAssistant(getApplication(), model.spec)
 
     fun deleteAssistantModel(model: AssistantModel) {
+        if (_assistantWork.value != null) {
+            return show("Poczekaj, aż asystent skończy bieżącą pracę, albo ją przerwij.")
+        }
         // Proces asystenta może trzymać ten model w pamięci; zwolnij go przed kasowaniem pliku.
         if (assistantClient.readyModelId == model.id ||
             (assistant.value as? AssistantState.Loading)?.modelId == model.id ||
@@ -564,56 +669,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * sprawdza RAM). Postęp i wynik: [assistant] Loading -> Ready/Failed.
      */
     fun loadAssistant(model: AssistantModel = _selectedAssistantModel.value) {
+        if (_assistantWork.value != null) {
+            return show("Poczekaj, aż asystent skończy bieżącą pracę, albo ją przerwij.")
+        }
         viewModelScope.launch {
             val result = arbiter.loadAssistant(model)
             if (result is ArbiterResult.Rejected) show(result.message)
-        }
-    }
-
-    /**
-     * Prompt testowy spike'a: w razie potrzeby najpierw wczytuje wybrany model
-     * (przez arbitra), potem zadaje pytanie. Odpowiedź streamuje do [assistantAnswer],
-     * statystyki po końcu lądują w [assistantStats].
-     */
-    fun askAssistant(question: String, maxTokens: Int = 512) {
-        if (question.isBlank()) return show("Wpisz najpierw pytanie do asystenta.")
-        if (assistant.value is AssistantState.Generating) {
-            return show("Asystent jeszcze pisze poprzednią odpowiedź.")
-        }
-        val model = _selectedAssistantModel.value
-        viewModelScope.launch {
-            if (assistantClient.readyModelId != model.id) {
-                when (val result = arbiter.loadAssistant(model)) {
-                    is ArbiterResult.Rejected -> {
-                        show(result.message)
-                        return@launch
-                    }
-                    ArbiterResult.Ok -> Unit
-                }
-                val loaded = withTimeoutOrNull(ASSISTANT_LOAD_TIMEOUT_MS) {
-                    assistant.first {
-                        (it is AssistantState.Ready && it.modelId == model.id) ||
-                            it is AssistantState.Failed
-                    }
-                }
-                if (loaded !is AssistantState.Ready) {
-                    show(
-                        (loaded as? AssistantState.Failed)?.message
-                            ?: "Wczytywanie modelu asystenta trwa za długo. Spróbuj ponownie.",
-                    )
-                    return@launch
-                }
-            }
-            val accepted = assistantClient.generate(
-                AssistantGenerateRequest(
-                    prompt = AssistantPrompt.spike(model, question),
-                    maxTokens = maxTokens,
-                    temperature = model.sampling.temperature,
-                    topP = model.sampling.topP,
-                    topK = model.sampling.topK,
-                ),
-            )
-            if (!accepted) show("Asystent nie jest gotowy. Wczytaj model i spróbuj ponownie.")
         }
     }
 
@@ -622,8 +683,610 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Zwalnia model asystenta i kończy jego proces; muzyka może potem startować od razu. */
     fun releaseAssistant() {
+        if (_assistantWork.value != null) {
+            return show("Asystent jeszcze pracuje. Przerwij pracę, zanim zwolnisz model.")
+        }
         viewModelScope.launch { assistantClient.shutdownAndAwait() }
     }
+
+    /**
+     * Wysyła wiadomość w czacie: dopisuje ją do historii (zapis na dysk od razu,
+     * więc przetrwa restart), przycina starsze tury do budżetu kontekstu,
+     * w razie potrzeby wczytuje wybrany model przez arbitra i streamuje
+     * odpowiedź do [assistantAnswer]. True, gdy wiadomość przyjęto.
+     */
+    fun sendChat(text: String): Boolean {
+        val message = text.trim()
+        if (message.isEmpty()) {
+            show("Wpisz najpierw wiadomość do asystenta.")
+            return false
+        }
+        if (assistantBusy()) return false
+        val system = AssistantPrompt.chatSystem(knowledge())
+        val candidate = _chatMessages.value +
+            ChatMessage(ChatRole.USER, message, System.currentTimeMillis())
+        val trimmed = trimChatForPrompt(candidate, system) ?: return false
+        _chatMessages.value = trimmed.messages
+        saveChat()
+        updateTrimNotice(trimmed.removedTurns)
+        startChatGeneration(system, trimmed.messages)
+        return true
+    }
+
+    /**
+     * Generuje odpowiedź jeszcze raz: usuwa ostatnią odpowiedź asystenta
+     * (jeśli jest) i pyta model o tę samą ostatnią wiadomość użytkownika.
+     * Działa też, gdy poprzednia próba padła przed odpowiedzią.
+     */
+    fun retryLast() {
+        if (assistantBusy()) return
+        val messages = _chatMessages.value
+        val base = if (messages.lastOrNull()?.role == ChatRole.ASSISTANT) messages.dropLast(1) else messages
+        if (base.lastOrNull()?.role != ChatRole.USER) {
+            return show("Nie ma jeszcze rozmowy do ponowienia.")
+        }
+        val system = AssistantPrompt.chatSystem(knowledge())
+        val trimmed = trimChatForPrompt(base, system) ?: return
+        _chatMessages.value = trimmed.messages
+        saveChat()
+        updateTrimNotice(trimmed.removedTurns)
+        startChatGeneration(system, trimmed.messages)
+    }
+
+    /** Czyści historię i projekt oraz zapisuje pustą historię; model zostaje wczytany. */
+    fun newChat() {
+        if (assistantBusy()) return
+        _chatMessages.value = emptyList()
+        _assistantProject.value = null
+        _chatTrimNotice.value = null
+        saveChat()
+        runCatching { projectFile.delete() }
+    }
+
+    fun dismissTrimNotice() {
+        _chatTrimNotice.value = null
+    }
+
+    /**
+     * Przerywa bieżącą pracę asystenta (czat albo projekt). Częściowa odpowiedź
+     * czatu zostaje w historii oznaczona jako przerwana; projekt jest porzucany.
+     */
+    fun cancelChat() {
+        if (_assistantWork.value == null) {
+            assistantClient.cancel()
+            return
+        }
+        userCancelled = true
+        if (!generationStarted && !orchestrated) {
+            // Podpięta po restarcie UI praca jeszcze się wczytuje: nie ma
+            // orkiestracji, która by ją domknęła, więc kończymy ją tutaj.
+            assistantClient.cancel()
+            abortWork(null)
+            return
+        }
+        assistantClient.cancel()
+    }
+
+    /**
+     * Przygotowuje projekt utworu z rozmowy: historia przycięta do
+     * [AssistantPrompt.PROJECT_HISTORY_TOKEN_BUDGET], gramatyka JSON i niska
+     * temperatura. Wynik ląduje w [assistantProject] do edycji; surowy JSON
+     * nigdy nie trafia do czatu. Przy błędnym wyniku jedna ponowna próba
+     * z komunikatem o błędzie w prompcie.
+     */
+    fun prepareProject(mode: LyricsMode, ownLyrics: String): Boolean {
+        if (assistantBusy()) return false
+        if (mode == LyricsMode.OWN && ownLyrics.isBlank()) {
+            show("Wpisz własny tekst piosenki albo wybierz inny tryb tekstu.")
+            return false
+        }
+        _assistantProject.value = null
+        return startProjectAttempt(mode, ownLyrics.trim(), attempt = 0, errorNote = null)
+    }
+
+    fun discardProject() {
+        _assistantProject.value = null
+    }
+
+    /**
+     * Zatwierdza (ewentualnie poprawiony w podglądzie) projekt: waliduje,
+     * zapisuje historię i projekt, zwalnia LLM i przenosi pola do formularza
+     * Twórz przez Preset+fill, z sygnałem przełączenia zakładki. Bez generowania:
+     * utwór powstaje dopiero po dotknięciu Generuj na karcie Twórz.
+     * Formularz nie ma pola tytułu, więc tytuł zostaje w zapisanym projekcie
+     * i w komunikacie.
+     */
+    fun approveProject(project: AssistantProject) {
+        if (_assistantWork.value != null || assistant.value is AssistantState.Generating) {
+            return show("Poczekaj, aż asystent skończy bieżącą pracę, albo ją przerwij.")
+        }
+        val errors = project.validationErrors()
+        if (errors.isNotEmpty()) {
+            return show("Projekt ma błędy: ${errors.first()}")
+        }
+        val normalized = project.copy(
+            title = project.title.trim(),
+            caption = project.caption.trim(),
+            lyrics = if (project.instrumental) "" else project.lyrics.trim(),
+            vocalLanguage = if (project.instrumental) "" else project.vocalLanguage.trim().lowercase(),
+            keyscale = project.keyscale.trim(),
+        )
+        val preset = Preset(
+            caption = normalized.caption,
+            lyrics = normalized.lyrics,
+            instrumental = normalized.instrumental,
+            language = normalized.vocalLanguage,
+            bpm = normalized.bpm,
+            keyscale = normalized.keyscale,
+            timesignature = normalized.timeSignature,
+            durationSeconds = normalized.durationSec,
+            seed = -1,
+            steps = 0,
+            // Próbkowanie kompozytora zostaje takie, jak ustawił użytkownik.
+            sampling = _form.value.sampling,
+            audioCodes = emptyList(),
+        )
+        // replaceForm zapisuje poprzedni formularz do cofnięcia (Cofnij zmianę pól).
+        replaceForm { f -> fill(f, preset) }
+        saveChat()
+        writeAtomic(projectFile, projectJson(normalized, _assistantProject.value?.mode))
+        _assistantProject.value = null
+        _openCreateTab.value++
+        // LLM zwalnia NPU i RAM przed ewentualnym generowaniem muzyki;
+        // arbiter i tak dopilnuje tego przy starcie silnika.
+        viewModelScope.launch { assistantClient.shutdownAndAwait() }
+        show(
+            if (normalized.title.isBlank()) {
+                "Projekt przeniesiony na kartę Twórz. Sprawdź pola i dotknij Generuj, gdy będziesz gotowy."
+            } else {
+                "Projekt „${normalized.title}” przeniesiony na kartę Twórz. " +
+                    "Sprawdź pola i dotknij Generuj, gdy będziesz gotowy."
+            },
+        )
+    }
+
+    private fun assistantBusy(): Boolean {
+        if (_assistantWork.value != null || assistant.value is AssistantState.Generating) {
+            show("Asystent jeszcze pracuje. Poczekaj albo przerwij bieżącą pracę.")
+            return true
+        }
+        return false
+    }
+
+    /** Przycina historię do budżetu czatu; null (z komunikatem), gdy ostatnia wiadomość sama nie mieści się w kontekście. */
+    private fun trimChatForPrompt(
+        candidate: List<ChatMessage>,
+        system: String,
+    ): AssistantChat.TrimResult? {
+        val model = _selectedAssistantModel.value
+        val budget = AssistantChat.historyBudget(system, ctxTokens = model.defaultCtx)
+        val trimmed = AssistantChat.trim(candidate, budget)
+        val estimated = AssistantChat.estimateTokens(system) +
+            AssistantChat.estimateTokens(trimmed.messages) + AssistantChat.CHAT_MAX_TOKENS
+        if (estimated > model.defaultCtx) {
+            show(
+                "Ta wiadomość jest za długa na kontekst modelu (${model.defaultCtx} tokenów " +
+                    "razem z bazą wiedzy i odpowiedzią). Skróć ją albo zacznij nową rozmowę.",
+            )
+            return null
+        }
+        return trimmed
+    }
+
+    private fun updateTrimNotice(removedTurns: Int) {
+        _chatTrimNotice.value = if (removedTurns > 0) {
+            "Starsze tury rozmowy ($removedTurns) usunięto z historii, " +
+                "żeby zmieścić się w kontekście modelu."
+        } else {
+            null
+        }
+    }
+
+    private fun startChatGeneration(system: String, messages: List<ChatMessage>) {
+        val model = _selectedAssistantModel.value
+        val request = AssistantGenerateRequest(
+            prompt = AssistantPrompt.buildChat(model.chatTemplate, system, messages),
+            maxTokens = AssistantChat.CHAT_MAX_TOKENS,
+            temperature = model.sampling.temperature,
+            topP = model.sampling.topP,
+            topK = model.sampling.topK,
+        )
+        beginWork(AssistantWork.CHAT, request, mode = null, ownLyrics = "", attempt = 0)
+    }
+
+    /**
+     * Jedna próba przygotowania projektu. [errorNote] z poprzedniej próby trafia
+     * do promptu jako dodatkowa wiadomość użytkownika z prośbą o poprawkę.
+     * False (z komunikatem), gdy prompt nie mieści się w kontekście.
+     */
+    private fun startProjectAttempt(
+        mode: LyricsMode,
+        ownLyrics: String,
+        attempt: Int,
+        errorNote: String?,
+    ): Boolean {
+        val model = _selectedAssistantModel.value
+        val knowledge = knowledge()
+        val correction = errorNote?.let {
+            ChatMessage(
+                ChatRole.USER,
+                "Poprzednia próba przygotowania projektu była błędna: $it " +
+                    "Przygotuj projekt jeszcze raz, poprawiając ten błąd " +
+                    "i zwracając wyłącznie poprawny obiekt JSON.",
+                System.currentTimeMillis(),
+            )
+        }
+        fun promptFor(history: List<ChatMessage>): String = AssistantPrompt.buildProject(
+            model.chatTemplate, knowledge,
+            if (correction == null) history else history + correction,
+            mode, ownLyrics,
+        )
+        var budget = AssistantPrompt.PROJECT_HISTORY_TOKEN_BUDGET
+        var trimmed = AssistantChat.trim(_chatMessages.value, budget)
+        var prompt = promptFor(trimmed.messages)
+        // Własny tekst i baza wiedzy też zajmują kontekst; historię tniemy mocniej,
+        // aż prompt + odpowiedź zmieszczą się w kontekście modelu.
+        while (AssistantChat.estimateTokens(prompt) + AssistantProject.MAX_TOKENS > model.defaultCtx &&
+            budget > 0
+        ) {
+            val excess = AssistantChat.estimateTokens(prompt) +
+                AssistantProject.MAX_TOKENS - model.defaultCtx
+            budget = (budget - excess).coerceAtLeast(0)
+            trimmed = AssistantChat.trim(_chatMessages.value, budget)
+            prompt = promptFor(trimmed.messages)
+        }
+        if (AssistantChat.estimateTokens(prompt) + AssistantProject.MAX_TOKENS > model.defaultCtx &&
+            trimmed.messages.isNotEmpty()
+        ) {
+            // Ostatniej wiadomości użytkownika trim nie usuwa; bez historii prompt
+            // zwykle mieści się już sam z bazą wiedzy i własnym tekstem.
+            prompt = promptFor(emptyList())
+            trimmed = AssistantChat.TrimResult(emptyList(), trimmed.removedTurns + 1)
+        }
+        if (AssistantChat.estimateTokens(prompt) + AssistantProject.MAX_TOKENS > model.defaultCtx) {
+            show(
+                if (mode == LyricsMode.OWN) {
+                    "Własny tekst jest za długi na kontekst modelu razem z bazą wiedzy. Skróć go i spróbuj ponownie."
+                } else {
+                    "Prompt projektu nie mieści się w kontekście modelu. Zacznij nową rozmowę i spróbuj ponownie."
+                },
+            )
+            return false
+        }
+        if (attempt == 0 && trimmed.removedTurns > 0) {
+            _chatTrimNotice.value =
+                "Do projektu użyto tylko ostatnich tur rozmowy (pominięto ${trimmed.removedTurns} starszych), " +
+                    "żeby zmieścić się w kontekście modelu. Historia czatu zostaje bez zmian."
+        }
+        val request = AssistantGenerateRequest(
+            prompt = prompt,
+            maxTokens = AssistantProject.MAX_TOKENS,
+            temperature = PROJECT_TEMPERATURE,
+            topP = model.sampling.topP,
+            topK = model.sampling.topK,
+            grammar = AssistantProjectJson.GRAMMAR,
+        )
+        beginWork(AssistantWork.PROJECT, request, mode, ownLyrics, attempt)
+        return true
+    }
+
+    /** Zapisuje niedokończoną pracę na dysk (restart UI) i startuje load+generate. */
+    private fun beginWork(
+        work: AssistantWork,
+        request: AssistantGenerateRequest,
+        mode: LyricsMode?,
+        ownLyrics: String,
+        attempt: Int,
+    ) {
+        _assistantWork.value = work
+        generationStarted = false
+        orchestrated = true
+        userCancelled = false
+        pendingRequest = request
+        pendingMode = mode
+        pendingOwnLyrics = ownLyrics
+        pendingAttempt = attempt
+        writePending()
+        val model = _selectedAssistantModel.value
+        viewModelScope.launch {
+            if (!ensureAssistantReady(model)) {
+                abortWork(null)
+                return@launch
+            }
+            if (userCancelled) {
+                abortWork(null)
+                return@launch
+            }
+            // Flaga przed generate(): kolektor może zobaczyć od razu Ready
+            // (StateFlow łączy szybkie przejścia), a finalizacja ma zajść raz.
+            generationStarted = true
+            if (!assistantClient.generate(request)) {
+                generationStarted = false
+                abortWork("Asystent nie jest gotowy. Wczytaj model i spróbuj ponownie.")
+            }
+        }
+    }
+
+    /** Wczytuje wybrany model przez arbitra, jeśli trzeba; komunikaty pokazuje sam. */
+    private suspend fun ensureAssistantReady(model: AssistantModel): Boolean {
+        if (assistantClient.readyModelId == model.id) return true
+        if (assistant.value is AssistantState.Loading) {
+            // Ręczne wczytywanie w toku: poczekaj na nie, potem doładuj wybrany model.
+            val waited = withTimeoutOrNull(ASSISTANT_LOAD_TIMEOUT_MS) {
+                assistant.first { it !is AssistantState.Loading }
+            }
+            if (waited == null) {
+                show("Wczytywanie modelu asystenta trwa za długo. Spróbuj ponownie.")
+                return false
+            }
+            if (assistantClient.readyModelId == model.id) return true
+            if (userCancelled) return false
+        }
+        when (val result = arbiter.loadAssistant(model)) {
+            is ArbiterResult.Rejected -> {
+                show(result.message)
+                return false
+            }
+            ArbiterResult.Ok -> Unit
+        }
+        if (assistantClient.readyModelId == model.id) return true
+        val loaded = withTimeoutOrNull(ASSISTANT_LOAD_TIMEOUT_MS) {
+            assistant.first {
+                (it is AssistantState.Ready && it.modelId == model.id) ||
+                    it is AssistantState.Failed || it is AssistantState.Idle
+            }
+        }
+        return when {
+            loaded is AssistantState.Ready -> true
+            userCancelled -> false
+            loaded is AssistantState.Failed -> {
+                show(loaded.message)
+                false
+            }
+            loaded is AssistantState.Idle -> {
+                show("Wczytywanie modelu asystenta zostało przerwane.")
+                false
+            }
+            else -> {
+                show("Wczytywanie modelu asystenta trwa za długo. Spróbuj ponownie.")
+                false
+            }
+        }
+    }
+
+    /**
+     * Kolektor stanu procesu asystenta: jedyne miejsce finalizacji generowania,
+     * więc odpowiedź dopisuje się do historii dokładnie raz — także gdy UI
+     * podepnie się do trwającej pracy po restarcie (attachIfRunning odtwarza
+     * strumień odpowiedzi, a wiadomość użytkownika jest już w historii z dysku).
+     */
+    private fun onAssistantState(state: AssistantState) {
+        when (state) {
+            is AssistantState.Generating -> generationStarted = true
+            is AssistantState.Ready -> when {
+                _assistantWork.value != null && generationStarted -> finalizeWork(
+                    cancelled = userCancelled || assistantStats.value?.cancelled == true,
+                    failed = false,
+                )
+                // Restart UI w trakcie wczytywania modelu: prompt czeka na dysku,
+                // generowanie startuje dopiero teraz, gdy model jest gotowy.
+                _assistantWork.value != null && !orchestrated && pendingRequest != null ->
+                    resumePendingGenerate()
+                else -> Unit
+            }
+            // Idle po generowaniu: przerwanie z zabiciem procesu albo zwolnienie.
+            is AssistantState.Idle ->
+                if (_assistantWork.value != null && generationStarted) {
+                    finalizeWork(cancelled = true, failed = false)
+                }
+            is AssistantState.Failed -> when {
+                _assistantWork.value != null && generationStarted ->
+                    finalizeWork(cancelled = false, failed = true)
+                // Podpięta praca padła przy wczytywaniu; orkiestrowaną domyka
+                // ensureAssistantReady z własnym komunikatem.
+                _assistantWork.value != null && !orchestrated -> abortWork(state.message)
+                else -> Unit
+            }
+            else -> Unit // Loading
+        }
+    }
+
+    private fun resumePendingGenerate() {
+        val request = pendingRequest ?: return
+        orchestrated = true
+        generationStarted = true
+        if (!assistantClient.generate(request)) {
+            generationStarted = false
+            abortWork("Asystent nie jest gotowy. Wczytaj model i spróbuj ponownie.")
+        }
+    }
+
+    private fun finalizeWork(cancelled: Boolean, failed: Boolean) {
+        val work = _assistantWork.value ?: return
+        val answer = assistantAnswer.value
+        generationStarted = false
+        orchestrated = false
+        userCancelled = false
+        when (work) {
+            // Pending kasujemy przed zapisem historii: śmierć procesu między
+            // zapisami gubi odpowiedź, ale nigdy jej nie dubluje.
+            AssistantWork.CHAT -> {
+                clearWork()
+                finishChat(answer, cancelled, failed)
+            }
+            AssistantWork.PROJECT -> finishProject(answer, cancelled, failed)
+        }
+    }
+
+    private fun finishChat(answer: String, cancelled: Boolean, failed: Boolean) {
+        val text = answer.trim()
+        if (text.isEmpty()) {
+            show(
+                when {
+                    cancelled -> "Przerwano. Asystent nie zdążył nic napisać — Ponów spróbuje jeszcze raz."
+                    failed -> "Asystent nie zwrócił odpowiedzi."
+                    else -> "Asystent zwrócił pustą odpowiedź. Dotknij Ponów, żeby spróbować jeszcze raz."
+                },
+            )
+            return
+        }
+        val marked = when {
+            cancelled -> "$text\n\n(przerwano)"
+            failed -> "$text\n\n(przerwano — błąd asystenta)"
+            else -> text
+        }
+        _chatMessages.value = _chatMessages.value +
+            ChatMessage(ChatRole.ASSISTANT, marked, System.currentTimeMillis())
+        saveChat()
+    }
+
+    private fun finishProject(answer: String, cancelled: Boolean, failed: Boolean) {
+        if (cancelled || failed) {
+            clearWork()
+            show(
+                if (cancelled) "Przerwano przygotowanie projektu."
+                else "Nie udało się przygotować projektu. Szczegóły błędu są na karcie Asystent.",
+            )
+            return
+        }
+        val mode = pendingMode ?: LyricsMode.GENERATED_PL
+        val ownLyrics = pendingOwnLyrics
+        when (val result = parseProject(answer)) {
+            is ProjectParseResult.Ok -> {
+                if (result.errors.isNotEmpty() && pendingAttempt == 0) {
+                    val note = "błędy walidacji: " + result.errors.joinToString(" ")
+                    if (startProjectAttempt(mode, ownLyrics, attempt = 1, errorNote = note)) return
+                    clearWork()
+                    return
+                }
+                clearWork()
+                _assistantProject.value = AssistantProjectState(
+                    project = result.project,
+                    errors = result.errors,
+                    mode = mode,
+                    ownLyrics = ownLyrics,
+                    revision = ++projectRevision,
+                )
+                if (result.errors.isNotEmpty()) {
+                    show("Projekt ma błędy — popraw je w podglądzie przed zatwierdzeniem.")
+                }
+            }
+            is ProjectParseResult.Failed -> {
+                if (pendingAttempt == 0 &&
+                    startProjectAttempt(mode, ownLyrics, attempt = 1, errorNote = result.message)
+                ) {
+                    return
+                }
+                clearWork()
+                show("${result.message} Spróbuj przygotować projekt jeszcze raz.")
+            }
+        }
+    }
+
+    private fun clearWork() {
+        _assistantWork.value = null
+        pendingRequest = null
+        pendingMode = null
+        pendingOwnLyrics = ""
+        pendingAttempt = 0
+        runCatching { pendingFile.delete() }
+    }
+
+    private fun abortWork(message: String?) {
+        generationStarted = false
+        orchestrated = false
+        userCancelled = false
+        clearWork()
+        if (message != null) show(message)
+    }
+
+    // --- Pliki asystenta: historia, projekt, niedokończona praca ---
+
+    private fun knowledge(): String = knowledgeCache ?: runCatching {
+        getApplication<Application>().assets.open("assistant_knowledge.md")
+            .bufferedReader().use { it.readText() }
+    }.getOrDefault("").also { knowledgeCache = it }
+
+    private fun loadAssistantChat() {
+        _chatMessages.value = AssistantChat.deserialize(
+            runCatching { chatFile.readText() }.getOrNull(),
+        )
+    }
+
+    private fun saveChat() {
+        writeAtomic(chatFile, AssistantChat.serialize(_chatMessages.value))
+    }
+
+    /** Zapis atomowy tmp+rename; pliki asystenta są małe (historia przycięta do budżetu). */
+    private fun writeAtomic(file: File, text: String) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun writePending() {
+        val work = _assistantWork.value ?: return
+        val request = pendingRequest ?: return
+        val json = JSONObject()
+            .put("work", work.name)
+            .put("mode", pendingMode?.name ?: "")
+            .put("ownLyrics", pendingOwnLyrics)
+            .put("attempt", pendingAttempt)
+            .put("prompt", request.prompt)
+            .put("maxTokens", request.maxTokens)
+            .put("temperature", request.temperature.toDouble())
+            .put("topP", request.topP.toDouble())
+            .put("topK", request.topK)
+            .put("grammar", request.grammar)
+        writeAtomic(pendingFile, json.toString())
+    }
+
+    /** Odtwarza niedokończoną pracę z dysku; true, gdy coś czeka na podpięcie do usługi. */
+    private fun restorePendingWork(): Boolean {
+        val json = runCatching { JSONObject(pendingFile.readText()) }.getOrNull()
+        val work = json?.let { runCatching { AssistantWork.valueOf(it.optString("work")) }.getOrNull() }
+        val prompt = json?.optString("prompt").orEmpty()
+        if (json == null || work == null || prompt.isBlank()) {
+            runCatching { pendingFile.delete() }
+            return false
+        }
+        pendingRequest = AssistantGenerateRequest(
+            prompt = prompt,
+            maxTokens = json.optInt("maxTokens", 512),
+            temperature = json.optDouble("temperature", 0.7).toFloat(),
+            topP = json.optDouble("topP", 0.9).toFloat(),
+            topK = json.optInt("topK", 0),
+            grammar = json.optString("grammar"),
+        )
+        pendingMode = runCatching { LyricsMode.valueOf(json.optString("mode")) }.getOrNull()
+        pendingOwnLyrics = json.optString("ownLyrics")
+        pendingAttempt = json.optInt("attempt", 0)
+        generationStarted = false
+        orchestrated = false
+        userCancelled = false
+        _assistantWork.value = work
+        return true
+    }
+
+    private fun projectJson(project: AssistantProject, mode: LyricsMode?): String = JSONObject()
+        .put("title", project.title)
+        .put("caption", project.caption)
+        .put("lyrics", project.lyrics)
+        .put("vocalLanguage", project.vocalLanguage)
+        .put("bpm", project.bpm)
+        .put("keyscale", project.keyscale)
+        .put("timeSignature", project.timeSignature)
+        .put("durationSec", project.durationSec)
+        .put("instrumental", project.instrumental)
+        .put("mode", mode?.name ?: "")
+        .put("approvedAtMs", System.currentTimeMillis())
+        .toString(2)
 
     /** Ciche sprawdzenie po otwarciu aplikacji; [manual] pokazuje też brak nowości i błędy. */
     fun checkUpdate(manual: Boolean) {
@@ -766,6 +1429,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val CRITICAL_MARGIN = 1_500_000_000L
         private const val SUPPORTED_SOC = "SM8845"
         private const val ASSISTANT_LOAD_TIMEOUT_MS = 10 * 60_000L
+        /** Ile czekamy na podpięcie do usługi asystenta, zanim uznamy odtworzoną pracę za martwą. */
+        private const val ATTACH_GRACE_MS = 3_000L
+        /** Projekt ma być przewidywalny, nie kreatywny: niska temperatura przy gramatyce JSON. */
+        private const val PROJECT_TEMPERATURE = 0.25f
         private const val MEMORY_MARGIN = 2_500_000_000L
     }
 }

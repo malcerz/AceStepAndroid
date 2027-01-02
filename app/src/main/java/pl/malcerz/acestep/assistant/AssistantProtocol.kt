@@ -87,6 +87,11 @@ data class AssistantGenerateRequest(
     val topK: Int,
     /** Ujemny = losowy (klient losuje przed wysłaniem). */
     val seed: Long = -1,
+    /**
+     * Gramatyka GBNF wymuszająca kształt odpowiedzi (root "root"), np.
+     * [AssistantProjectJson.GRAMMAR] dla projektu utworu; pusta = brak ograniczeń.
+     */
+    val grammar: String = "",
 ) {
     fun toBundle() = Bundle().apply {
         putString("prompt", prompt)
@@ -95,6 +100,7 @@ data class AssistantGenerateRequest(
         putFloat("topP", topP)
         putInt("topK", topK)
         putLong("seed", seed)
+        putString("grammar", grammar)
     }
 
     companion object {
@@ -105,6 +111,7 @@ data class AssistantGenerateRequest(
             topP = b.getFloat("topP"),
             topK = b.getInt("topK"),
             seed = b.getLong("seed", -1),
+            grammar = b.getString("grammar").orEmpty(),
         )
     }
 }
