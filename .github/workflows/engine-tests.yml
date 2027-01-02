@@ -22,12 +22,14 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Atrapa silnika
+      - name: Atrapy silnika i asystenta
         run: |
           OUT=app/src/debug/jniLibs/x86_64
           mkdir -p "$OUT"
           "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --target=x86_64-linux-android31 \
             -std=c++17 -O1 -Wall -shared -fPIC -static-libstdc++ native/stub/stub_jni.cpp -o "$OUT/libacestep_jni.so"
+          "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --target=x86_64-linux-android31 \
+            -std=c++17 -O1 -Wall -shared -fPIC -static-libstdc++ native/stub/assistant_stub_jni.cpp -o "$OUT/libassistant_jni.so"
       - name: Testy jednostkowe
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: KVM
@@ -41,7 +43,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest || (adb logcat -d -t 400 '*:W'; adb shell run-as pl.malcerz.acestep cat files/logs/engine.log; exit 1)
+          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest || (adb logcat -d -t 400 '*:W'; adb shell run-as pl.malcerz.acestep cat files/logs/engine.log; adb shell run-as pl.malcerz.acestep cat files/logs/assistant.log;  exit 1)
       - if: always()
         uses: actions/upload-artifact@v4
         with:

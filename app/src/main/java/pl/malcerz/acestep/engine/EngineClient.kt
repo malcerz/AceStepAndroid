@@ -13,6 +13,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.RandomAccessFile
@@ -172,6 +173,31 @@ class EngineClient(private val context: Context) {
     /** Zwalnia modele trzymane w pamięci. */
     fun release() {
         if (_state.value !is EngineState.Running) unbind()
+    }
+
+    /**
+     * Zwalnia silnik i czeka na śmierć jego procesu (arbiter silników: jeden silnik
+     * naraz, więc przed load asystenta sesje NPU i RAM muszą być już wolne). Zabija
+     * od razu, także w trakcie generowania — trwający utwór przepada. True, gdy
+     * proces faktycznie zniknął.
+     */
+    suspend fun shutdownAndAwait(timeoutMs: Long = OLD_PROCESS_LIMIT_MS): Boolean {
+        val old = process
+        pending = null
+        keepLoaded = false
+        main.removeCallbacks(forceCancel)
+        unbind()
+        if (_state.value is EngineState.Running) _state.value = EngineState.Idle
+        if (old == null) return true
+        kill(old)
+        var waitedMs = 0L
+        while (old.alive && waitedMs < timeoutMs) {
+            delay(POLL_MS)
+            waitedMs += POLL_MS
+            // PID mógł dojść dopiero w HELLO po pierwszym kill.
+            if (old.alive && waitedMs % OLD_PROCESS_KILL_RETRY_MS == 0L) kill(old)
+        }
+        return !old.alive
     }
 
     /**

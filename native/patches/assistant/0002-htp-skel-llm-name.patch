@@ -1,0 +1,66 @@
+diff --git a/ggml/src/ggml-hexagon/CMakeLists.txt b/ggml/src/ggml-hexagon/CMakeLists.txt
+index a38bde5..2b7ccf1 100644
+--- a/ggml/src/ggml-hexagon/CMakeLists.txt
++++ b/ggml/src/ggml-hexagon/CMakeLists.txt
+@@ -121,17 +121,15 @@ function(build_htp_skel V)
+             -DDSP_VERSION=${V}
+             -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+             -DPREBUILT_LIB_DIR="toolv21_${V}")
+-    list(APPEND HTP_SKELS ${CMAKE_CURRENT_BINARY_DIR}/libggml-htp-${V}.so)
++    list(APPEND HTP_SKELS ${CMAKE_CURRENT_BINARY_DIR}/libggml-htp-llm-${V}.so)
+     list(APPEND HTP_PROJECTS htp-${V})
+     set(HTP_SKELS ${HTP_SKELS} PARENT_SCOPE)
+     set(HTP_PROJECTS ${HTP_PROJECTS} PARENT_SCOPE)
+ endfunction()
+ 
+-build_htp_skel(v73)
+-build_htp_skel(v75)
+-build_htp_skel(v79)
++# AceStepAndroid assistant spike targets Hexagon v81 only; building every skel
++# version would only cost CI time. Re-add versions here if the target changes.
+ build_htp_skel(v81)
+-build_htp_skel(v85)
+ 
+ # Install Hexagon skels required at runtime
+ install(FILES ${HTP_SKELS} TYPE LIB)
+diff --git a/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+index 39d5660..0503555 100644
+--- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -2352,7 +2352,9 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
+     }
+ 
+     auto open_session = [&](const std::string & prefix, std::string & uri_out) -> int {
+-        const std::string htp_uri = prefix + "libggml-htp-v" + std::to_string(opt_arch) +
++        // Renamed skel (libggml-htp-llm-v81.so): another ggml copy in the same app
++        // ships libggml-htp-v81.so for a different engine; FastRPC must not mix them.
++        const std::string htp_uri = prefix + "libggml-htp-llm-v" + std::to_string(opt_arch) +
+                                     ".so?htp_iface_skel_handle_invoke&_modver=1.0";
+ 
+         std::vector<char> session_uri(htp_uri.size() + 256);
+diff --git a/ggml/src/ggml-hexagon/htp-drv.cpp b/ggml/src/ggml-hexagon/htp-drv.cpp
+index 224e3e4..77f5246 100644
+--- a/ggml/src/ggml-hexagon/htp-drv.cpp
++++ b/ggml/src/ggml-hexagon/htp-drv.cpp
+@@ -502,7 +502,7 @@ std::string htp_lib_dir() {
+                     break;
+                 }
+                 const std::string fn = entry.path().filename().string();
+-                if (fn.rfind("libggml-htp-", 0) == 0) {
++                if (fn.rfind("libggml-htp-llm-", 0) == 0) {
+                     found = true;
+                     break;
+                 }
+diff --git a/ggml/src/ggml-hexagon/htp/CMakeLists.txt b/ggml/src/ggml-hexagon/htp/CMakeLists.txt
+index 4bbf00d..a527bba 100644
+--- a/ggml/src/ggml-hexagon/htp/CMakeLists.txt
++++ b/ggml/src/ggml-hexagon/htp/CMakeLists.txt
+@@ -12,7 +12,7 @@ include_directories(
+     ${CMAKE_CURRENT_SOURCE_DIR}
+     ${CMAKE_CURRENT_BINARY_DIR})
+ 
+-set(HTP_LIB ggml-htp-${DSP_VERSION})
++set(HTP_LIB ggml-htp-llm-${DSP_VERSION})
+ 
+ add_library(${HTP_LIB} SHARED
+     main.c

@@ -22,11 +22,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # Tylko piny silnika: zmiana pinu asystenta w versions.env nie unieważnia tego cache.
+      - id: pins
+        run: echo "refs=$(grep -E '^(ENGINE|GGML)_REF=' native/versions.env | tr '\n' '-')" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache@v4
         with:
           path: app/src/main/jniLibs
-          key: jnilibs-${{ hashFiles('native/CMakeLists.txt', 'native/versions.env', 'native/patches/**/*.patch', 'native/acestep_jni.cpp', 'native/wav_writer.h', 'scripts/*.sh') }}
+          key: jnilibs-${{ steps.pins.outputs.refs }}-${{ hashFiles('native/CMakeLists.txt', 'native/patches/*.patch', 'native/patches/ggml/*.patch', 'native/acestep_jni.cpp', 'native/wav_writer.h', 'scripts/fetch-sources.sh', 'scripts/build-native-android.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           scripts/fetch-sources.sh
@@ -38,9 +41,71 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  assistant-native:
+    name: Biblioteki asystenta (llama.cpp, Hexagon)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      # v0.8 z digestu toolchain.json przypiętego llama.cpp; v0.7 silnika ma za stary
+      # Hexagon SDK/NDK i walidacja backendu Hexagon przerywa konfigurację CMake.
+      image: ghcr.io/snapdragon-toolchain/arm64-android:v0.8@sha256:e39e5e9c0957550a92c0de756b7556d81196c7c7f7328ed80de252bfb4878adf
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - id: pins
+        run: echo "ref=$(sed -n 's/^ASSISTANT_REF=//p' native/versions.env)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: jnilibs-assistant-${{ steps.pins.outputs.ref }}-${{ hashFiles('native/patches/assistant/*.patch', 'native/assistant/CMakeLists.txt', 'native/assistant/assistant_stats.h', 'native/assistant_jni.cpp', 'scripts/fetch-assistant-sources.sh', 'scripts/build-assistant-android.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/fetch-assistant-sources.sh
+          bash scripts/build-assistant-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs-assistant
+          path: app/src/main/jniLibs
+          if-no-files-found: error
+          retention-days: 7
+
+  # Tani test hostowy asystenta: format statystyk i licznik fallbacków CPU oraz
+  # kompilacja JNI i atrapy względem nagłówków llama.cpp z pinu. CI nie pobiera
+  # modelu 4,28 GB i nie ma Hexagona, więc prawdziwe generowanie sprawdza telefon.
+  assistant-host:
+    name: Asystent (test hostowy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - id: pins
+        run: echo "ref=$(sed -n 's/^ASSISTANT_REF=//p' native/versions.env)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: native/assistant-src
+          key: assistant-src-${{ steps.pins.outputs.ref }}-${{ hashFiles('native/patches/assistant/*.patch') }}
+      - name: Źródła asystenta (pin + patche)
+        run: bash scripts/fetch-assistant-sources.sh
+      - name: Test statystyk i kompilacja JNI
+        run: |
+          g++ -std=c++17 -O1 -Wall -Wextra -o "$RUNNER_TEMP/assistant_host_test" native/assistant/host_test.cpp
+          "$RUNNER_TEMP/assistant_host_test"
+          g++ -std=c++17 -Wall -Wextra -fsyntax-only -I native \
+            -I native/assistant-src/include -I native/assistant-src/ggml/include \
+            -I "$JAVA_HOME/include" -I "$JAVA_HOME/include/linux" native/assistant_jni.cpp
+          g++ -std=c++17 -Wall -Wextra -fsyntax-only \
+            -I "$JAVA_HOME/include" -I "$JAVA_HOME/include/linux" native/stub/assistant_stub_jni.cpp
+
   apk:
     name: APK
-    needs: native
+    needs: [native, assistant-native, assistant-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -48,6 +113,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: jniLibs
+          path: app/src/main/jniLibs
+      # Biblioteki asystenta dokładają się do tego samego jniLibs (inne nazwy, bez kolizji).
+      - uses: actions/download-artifact@v4
+        with:
+          name: jniLibs-assistant
           path: app/src/main/jniLibs
       - uses: actions/setup-java@v4
         with:
@@ -89,7 +159,7 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
           unzip -l "$APK" 'lib/*' | tee libs.txt
-          for f in libacestep_jni libqvac-speech-ggml libqvac-speech-ggml-base libqvac-speech-ggml-cpu libqvac-speech-ggml-hexagon libqvac-speech-ggml-opencl libggml-htp-v81; do
+          for f in libacestep_jni libqvac-speech-ggml libqvac-speech-ggml-base libqvac-speech-ggml-cpu libqvac-speech-ggml-hexagon libqvac-speech-ggml-opencl libggml-htp-v81 libassistant_jni libassistant-llama libassistant-ggml libassistant-ggml-base libassistant-ggml-cpu libassistant-ggml-hexagon libggml-htp-llm-v81; do
             grep -q "/$f.so" libs.txt || { echo "::error::Brak $f.so w APK"; exit 1; }
           done
           cp "$APK" AceStepAndroid.apk

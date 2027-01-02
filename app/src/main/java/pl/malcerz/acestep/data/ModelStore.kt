@@ -8,15 +8,32 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
-/** Pliki GGUF z https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF (MIT). */
+/**
+ * Pliki GGUF modeli muzycznych z https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF (MIT)
+ * oraz modeli asystenta (Modele/LLM, własne repozytoria i rewizje w [Spec.downloadUrl]).
+ */
 class ModelStore(context: Context) {
-    /** [bytes] i [sha256] opisują dokładnie ten plik, na którym silnik był testowany w CI. */
-    data class Spec(val fileName: String, val label: String, val bytes: Long, val sha256: String) {
-        val url get() = "$BASE_URL/$fileName"
+    /**
+     * [bytes] i [sha256] opisują dokładnie ten plik, na którym silnik był testowany w CI.
+     * [folder] to jawny folder w pamięci telefonu względem jej korzenia; [downloadUrl]
+     * null znaczy repozytorium modeli muzycznych, inaczej pełny URL przypięty do rewizji.
+     */
+    data class Spec(
+        val fileName: String,
+        val label: String,
+        val bytes: Long,
+        val sha256: String,
+        val folder: String = FOLDER,
+        val downloadUrl: String? = null,
+    ) {
+        val url get() = downloadUrl ?: "$BASE_URL/$fileName"
     }
 
-    /** Jawny folder w pamięci telefonu. Przeżywa odinstalowanie aplikacji. */
+    /** Jawny folder modeli muzycznych w pamięci telefonu. Przeżywa odinstalowanie aplikacji. */
     val dir = File(Environment.getExternalStorageDirectory(), FOLDER)
+
+    /** Folder konkretnego modelu; dla muzycznych to [dir], dla asystenta Modele/LLM. */
+    fun dirFor(spec: Spec) = File(Environment.getExternalStorageDirectory(), spec.folder)
 
     /** Tu modele trzymała wersja 0.1.0. */
     private val legacyDir = File(context.filesDir, "models")
@@ -32,8 +49,8 @@ class ModelStore(context: Context) {
 
     fun hasAccess() = Environment.isExternalStorageManager()
 
-    fun file(spec: Spec) = File(dir, spec.fileName)
-    fun partial(spec: Spec) = File(dir, spec.fileName + ".part")
+    fun file(spec: Spec) = File(dirFor(spec), spec.fileName)
+    fun partial(spec: Spec) = File(dirFor(spec), spec.fileName + ".part")
     fun legacy(spec: Spec) = File(legacyDir, spec.fileName)
 
     /** Plik o właściwym rozmiarze leży na miejscu, ale suma może być jeszcze niesprawdzona. */
@@ -87,6 +104,7 @@ class ModelStore(context: Context) {
 
     companion object {
         const val FOLDER = "Modele/Music"
+        const val LLM_FOLDER = "Modele/LLM"
         private const val BASE_URL = "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a"
 
         /** Symlink w folderze współdzielonym mógłby wskazać silnikowi cudzy plik. */
