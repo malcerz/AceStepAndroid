@@ -1,0 +1,77 @@
+diff --git a/ggml/CMakeLists.txt b/ggml/CMakeLists.txt
+index 39e0723..508b6f9 100644
+--- a/ggml/CMakeLists.txt
++++ b/ggml/CMakeLists.txt
+@@ -84,6 +84,10 @@ endif()
+ 
+ option(BUILD_SHARED_LIBS           "ggml: build shared libraries" ${BUILD_SHARED_LIBS_DEFAULT})
+ option(GGML_BACKEND_DL             "ggml: build backends as dynamic libraries (requires BUILD_SHARED_LIBS)" OFF)
++# When non-empty, ggml libs land on disk as `lib<prefix>ggml*.so` and the runtime
++# backend loader looks for the same prefix. CMake target names are unchanged.
++# Lets a second ggml copy coexist in one app (AceStepAndroid assistant spike).
++set(GGML_LIB_OUTPUT_PREFIX "" CACHE STRING "ggml: prefix for built ggml library filenames")
+ set(GGML_BACKEND_DIR "" CACHE PATH "ggml: directory to load dynamic backends from (requires GGML_BACKEND_DL")
+ 
+ #
+@@ -311,6 +315,28 @@ include(GNUInstallDirs)
+ 
+ add_subdirectory(src)
+ 
++if (NOT GGML_LIB_OUTPUT_PREFIX STREQUAL "")
++    foreach (_lop_target ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
++        if (TARGET ${_lop_target})
++            get_target_property(_lop_type ${_lop_target} TYPE)
++            if (NOT _lop_type STREQUAL "INTERFACE_LIBRARY" AND NOT _lop_type STREQUAL "OBJECT_LIBRARY")
++                get_target_property(_lop_old ${_lop_target} OUTPUT_NAME)
++                if (NOT _lop_old OR _lop_old STREQUAL "_lop_old-NOTFOUND")
++                    set(_lop_old ${_lop_target})
++                endif()
++                set_target_properties(${_lop_target} PROPERTIES
++                    OUTPUT_NAME "${GGML_LIB_OUTPUT_PREFIX}${_lop_old}")
++                # No versioned SONAME: bundled in an APK, DT_NEEDED must name the plain .so.
++                set_property(TARGET ${_lop_target} PROPERTY VERSION)
++                set_property(TARGET ${_lop_target} PROPERTY SOVERSION)
++            endif()
++        endif()
++    endforeach()
++    target_compile_definitions(ggml PRIVATE
++        GGML_BACKEND_DL_PROJECT_PREFIX="${GGML_LIB_OUTPUT_PREFIX}")
++    message(STATUS "ggml: lib output prefix '${GGML_LIB_OUTPUT_PREFIX}'")
++endif()
++
+ #
+ # tests and examples
+ #
+diff --git a/ggml/src/ggml-backend-reg.cpp b/ggml/src/ggml-backend-reg.cpp
+index 5b7f71a..614ae65 100644
+--- a/ggml/src/ggml-backend-reg.cpp
++++ b/ggml/src/ggml-backend-reg.cpp
+@@ -469,7 +469,9 @@ static fs::path get_executable_path() {
+ }
+ 
+ static fs::path backend_filename_prefix() {
+-#ifdef _WIN32
++#ifdef GGML_BACKEND_DL_PROJECT_PREFIX
++    return fs::u8path("lib" GGML_BACKEND_DL_PROJECT_PREFIX "ggml-");
++#elif defined(_WIN32)
+     return fs::u8path("ggml-");
+ #else
+     return fs::u8path("libggml-");
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1638cd8..5576e3e 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -60,6 +60,13 @@ set_target_properties(llama PROPERTIES
+     UNITY_BUILD_BATCH_SIZE 16
+ )
+ 
++if (DEFINED GGML_LIB_OUTPUT_PREFIX AND NOT GGML_LIB_OUTPUT_PREFIX STREQUAL "")
++    set_target_properties(llama PROPERTIES OUTPUT_NAME "${GGML_LIB_OUTPUT_PREFIX}llama")
++    # No versioned SONAME: bundled in an APK, DT_NEEDED must name the plain .so.
++    set_property(TARGET llama PROPERTY VERSION)
++    set_property(TARGET llama PROPERTY SOVERSION)
++endif()
++
+ # exclude non-model sources from unity build
+ set_source_files_properties(${LLAMA_CORE_SOURCES} ../include/llama.h unicode.h
+     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)

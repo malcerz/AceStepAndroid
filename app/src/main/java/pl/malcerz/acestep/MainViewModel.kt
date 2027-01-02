@@ -15,9 +15,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import pl.malcerz.acestep.assistant.AssistantBackendInfo
+import pl.malcerz.acestep.assistant.AssistantClient
+import pl.malcerz.acestep.assistant.AssistantGenerateRequest
+import pl.malcerz.acestep.assistant.AssistantModel
+import pl.malcerz.acestep.assistant.AssistantModels
+import pl.malcerz.acestep.assistant.AssistantPrompt
+import pl.malcerz.acestep.assistant.AssistantState
+import pl.malcerz.acestep.assistant.AssistantStats
 import pl.malcerz.acestep.data.Composer
 import pl.malcerz.acestep.data.DownloadService
 import pl.malcerz.acestep.data.DownloadState
@@ -74,8 +84,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val songStore = SongStore(app)
     private val models = ModelStore(app)
     private val client = EngineClient(app)
+    private val assistantClient = AssistantClient(app)
+
+    /** Jeden silnik naraz: arbiter zwalnia drugi przed startem każdego z nich. */
+    private val arbiter = EngineArbiter(app, client, assistantClient, models)
 
     val engine: StateFlow<EngineState> = client.state
+
+    // Asystent (spike): stan, streamowana odpowiedź, statystyki i backend dla UI.
+    val assistant: StateFlow<AssistantState> = assistantClient.state
+    val assistantAnswer: StateFlow<String> = assistantClient.answer
+    val assistantStats: StateFlow<AssistantStats?> = assistantClient.stats
+    val assistantBackendInfo: StateFlow<AssistantBackendInfo?> = assistantClient.backendInfo
+    val assistantModels: List<AssistantModel> = AssistantModels.ALL
+
+    private val _selectedAssistantModel = MutableStateFlow(
+        AssistantModels.byId(prefs.getString("assistantModel", null)),
+    )
+    val selectedAssistantModel: StateFlow<AssistantModel> = _selectedAssistantModel
+
+    /** Id modeli asystenta gotowych do użycia (rozmiar + zweryfikowane SHA). */
+    private val _readyAssistantModels = MutableStateFlow<Set<String>>(emptySet())
+    val readyAssistantModels: StateFlow<Set<String>> = _readyAssistantModels
+
+    /** Id modeli asystenta na dysku, ale bez znacznika weryfikacji SHA. */
+    private val _presentAssistantModels = MutableStateFlow<Set<String>>(emptySet())
+    val presentAssistantModels: StateFlow<Set<String>> = _presentAssistantModels
+
     val download: StateFlow<DownloadState> = DownloadService.state
     val update: StateFlow<UpdateState> = Updater.state
     val version: String = Updater.installedVersion(app)
@@ -163,9 +198,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Konfiguracja ostatniego zlecenia; ciepły proces z tą samą konfiguracją nie liczy się podwójnie w RAM. */
     private var lastConfig: String? = null
 
+    /** Trwa zwalnianie asystenta przez arbitra przed startem muzyki. */
+    private var startingMusic = false
+
     init {
         refresh()
         client.attachIfRunning()
+        assistantClient.attachIfRunning()
         viewModelScope.launch {
             var wasRunning = false
             engine.collect { state ->
@@ -216,6 +255,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _readyModels.value = ModelStore.ALL.filter(models::isReady).map { it.fileName }.toSet()
         _presentModels.value = ModelStore.ALL.filter { models.isPresent(it) && !models.isReady(it) }
             .map { it.fileName }.toSet()
+        _readyAssistantModels.value = AssistantModels.ALL.filter { models.isReady(it.spec) }
+            .map { it.id }.toSet()
+        _presentAssistantModels.value = AssistantModels.ALL
+            .filter { models.isPresent(it.spec) && !models.isReady(it.spec) }
+            .map { it.id }.toSet()
     }
 
     fun updateForm(change: (Form) -> Form) {
@@ -289,6 +333,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
             return show("Telefon jest mocno nagrzany, więc nie startuję generowania. Poczekaj, aż ostygnie.")
         }
+        // Arbiter: przed generowaniem muzyki asystent musi zwolnić NPU i RAM.
+        // Pomiar pamięci dopiero po tym, bo jego model liczy się wtedy jako wolny.
+        if (startingMusic) return
+        startingMusic = true
+        viewModelScope.launch {
+            try {
+                when (val result = arbiter.prepareForMusic()) {
+                    is ArbiterResult.Rejected -> show(result.message)
+                    ArbiterResult.Ok -> startChecked(expand, f, s)
+                }
+            } finally {
+                startingMusic = false
+            }
+        }
+    }
+
+    /** Start po zwolnieniu asystenta przez arbitra; [f] i [s] z chwili dotknięcia Generuj. */
+    private fun startChecked(expand: Expand?, f: Form, s: Settings) {
         if (!enoughMemory(s)) return
         stopPlayback()
         if (expand != null) expandBase = f
@@ -470,6 +532,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshModels()
     }
 
+    // --- Asystent (spike) ---
+
+    fun selectAssistantModel(model: AssistantModel) {
+        _selectedAssistantModel.value = model
+        prefs.edit { putString("assistantModel", model.id) }
+    }
+
+    /**
+     * Pobieranie modelu asystenta tylko na żądanie (postęp w [download], jak modele
+     * muzyczne). Bramka SoC jest w UI, jak przy modelach muzycznych: [npuSupported]
+     * false znaczy ostrzeżenie i potwierdzenie pobrania mimo to.
+     */
+    fun startAssistantDownload(model: AssistantModel = _selectedAssistantModel.value) =
+        DownloadService.startAssistant(getApplication(), model.spec)
+
+    fun deleteAssistantModel(model: AssistantModel) {
+        // Proces asystenta może trzymać ten model w pamięci; zwolnij go przed kasowaniem pliku.
+        if (assistantClient.readyModelId == model.id ||
+            (assistant.value as? AssistantState.Loading)?.modelId == model.id ||
+            (assistant.value as? AssistantState.Generating)?.modelId == model.id
+        ) {
+            assistantClient.release()
+        }
+        models.delete(model.spec)
+        refreshModels()
+    }
+
+    /**
+     * Wczytuje wybrany model asystenta przez arbitra (zwalnia silnik muzyczny,
+     * sprawdza RAM). Postęp i wynik: [assistant] Loading -> Ready/Failed.
+     */
+    fun loadAssistant(model: AssistantModel = _selectedAssistantModel.value) {
+        viewModelScope.launch {
+            val result = arbiter.loadAssistant(model)
+            if (result is ArbiterResult.Rejected) show(result.message)
+        }
+    }
+
+    /**
+     * Prompt testowy spike'a: w razie potrzeby najpierw wczytuje wybrany model
+     * (przez arbitra), potem zadaje pytanie. Odpowiedź streamuje do [assistantAnswer],
+     * statystyki po końcu lądują w [assistantStats].
+     */
+    fun askAssistant(question: String, maxTokens: Int = 512) {
+        if (question.isBlank()) return show("Wpisz najpierw pytanie do asystenta.")
+        if (assistant.value is AssistantState.Generating) {
+            return show("Asystent jeszcze pisze poprzednią odpowiedź.")
+        }
+        val model = _selectedAssistantModel.value
+        viewModelScope.launch {
+            if (assistantClient.readyModelId != model.id) {
+                when (val result = arbiter.loadAssistant(model)) {
+                    is ArbiterResult.Rejected -> {
+                        show(result.message)
+                        return@launch
+                    }
+                    ArbiterResult.Ok -> Unit
+                }
+                val loaded = withTimeoutOrNull(ASSISTANT_LOAD_TIMEOUT_MS) {
+                    assistant.first {
+                        (it is AssistantState.Ready && it.modelId == model.id) ||
+                            it is AssistantState.Failed
+                    }
+                }
+                if (loaded !is AssistantState.Ready) {
+                    show(
+                        (loaded as? AssistantState.Failed)?.message
+                            ?: "Wczytywanie modelu asystenta trwa za długo. Spróbuj ponownie.",
+                    )
+                    return@launch
+                }
+            }
+            val accepted = assistantClient.generate(
+                AssistantGenerateRequest(
+                    prompt = AssistantPrompt.spike(model, question),
+                    maxTokens = maxTokens,
+                    temperature = model.sampling.temperature,
+                    topP = model.sampling.topP,
+                    topK = model.sampling.topK,
+                ),
+            )
+            if (!accepted) show("Asystent nie jest gotowy. Wczytaj model i spróbuj ponownie.")
+        }
+    }
+
+    fun cancelAssistant() = assistantClient.cancel()
+    fun dismissAssistant() = assistantClient.dismiss()
+
+    /** Zwalnia model asystenta i kończy jego proces; muzyka może potem startować od razu. */
+    fun releaseAssistant() {
+        viewModelScope.launch { assistantClient.shutdownAndAwait() }
+    }
+
     /** Ciche sprawdzenie po otwarciu aplikacji; [manual] pokazuje też brak nowości i błędy. */
     fun checkUpdate(manual: Boolean) {
         viewModelScope.launch {
@@ -487,6 +642,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun installUpdate() {
         // Instalacja zamyka aplikację razem z procesem silnika.
         if (engine.value is EngineState.Running) return show("Poczekaj, aż skończy się generowanie.")
+        if (assistant.value is AssistantState.Loading || assistant.value is AssistantState.Generating) {
+            return show("Poczekaj, aż asystent skończy pracę.")
+        }
         if (download.value is DownloadState.Running) return show("Poczekaj, aż skończy się praca na modelach, albo ją wstrzymaj.")
         viewModelScope.launch { Updater.install(getApplication()) }
     }
@@ -568,8 +726,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun logTail(maxBytes: Int): String {
         val dir = File(getApplication<Application>().filesDir, "logs")
-        val files = (3 downTo 0).map { File(dir, if (it == 0) "engine.log" else "engine-$it.log") }
-            .filter { it.isFile }
+        val files = listOf("engine", "assistant").flatMap { base ->
+            (3 downTo 0).map { File(dir, if (it == 0) "$base.log" else "$base-$it.log") }
+        }.filter { it.isFile }
         if (files.isEmpty()) return ""
         val perFile = (maxBytes / files.size).coerceAtLeast(1)
         return files.joinToString("\n") { file ->
@@ -595,6 +754,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback()
         // Trwające generowanie działa dalej w usłudze na pierwszym planie.
         client.detach()
+        assistantClient.detach()
     }
 
     companion object {
@@ -605,6 +765,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val LOG_SHARE_BYTES = 400_000
         private const val CRITICAL_MARGIN = 1_500_000_000L
         private const val SUPPORTED_SOC = "SM8845"
+        private const val ASSISTANT_LOAD_TIMEOUT_MS = 10 * 60_000L
         private const val MEMORY_MARGIN = 2_500_000_000L
     }
 }

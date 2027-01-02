@@ -10,6 +10,7 @@ object Notifications {
     const val ENGINE_ID = 1
     const val DOWNLOAD_ID = 2
     const val DONE_ID = 3
+    const val ASSISTANT_ID = 4
 
     fun createChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(

@@ -53,6 +53,16 @@ class DownloadService : Service() {
             this, Notifications.DOWNLOAD_ID, notification("Łączenie…", 0, 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         if (job?.isActive == true) return START_NOT_STICKY
+        // Albo komplet modeli muzycznych (composer+synth), albo jeden model asystenta
+        // opisany wprost w extrasach; pobieranie zawsze tylko na żądanie użytkownika.
+        val assistantSpec = try {
+            assistantSpecFrom(intent)
+        } catch (e: IllegalArgumentException) {
+            _state.value = DownloadState.Failed("Zła specyfikacja modelu asystenta: ${e.message}")
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val composer = Composer.valueOf(intent?.getStringExtra(EXTRA_COMPOSER) ?: Composer.MEDIUM.name)
         val synth = Synth.valueOf(intent?.getStringExtra(EXTRA_SYNTH) ?: Synth.TURBO.name)
         // Poprzedni egzemplarz usługi mógł jeszcze kończyć zapis do .part po stop();
@@ -65,7 +75,10 @@ class DownloadService : Service() {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AceStep:download")
             lock.acquire(6 * 60 * 60 * 1000L)
             try {
-                withContext(Dispatchers.IO) { downloadAll(composer, synth) }
+                withContext(Dispatchers.IO) {
+                    if (assistantSpec != null) downloadSpecs(listOf(assistantSpec), moveLegacy = false)
+                    else downloadSpecs(ModelStore.required(composer, synth), moveLegacy = true)
+                }
                 if (lastJob === coroutineContext[Job]) _state.value = DownloadState.Idle
             } catch (e: CancellationException) {
                 if (lastJob === coroutineContext[Job]) _state.value = DownloadState.Idle
@@ -101,26 +114,34 @@ class DownloadService : Service() {
         stopSelf()
     }
 
-    private suspend fun downloadAll(composer: Composer, synth: Synth) {
+    /**
+     * Pobiera brakujące z [specs] z wznawianiem i weryfikacją SHA-256. [moveLegacy]
+     * tylko dla modeli muzycznych: przenosi pliki z prywatnego folderu wersji 0.1.0.
+     */
+    private suspend fun downloadSpecs(specs: List<ModelStore.Spec>, moveLegacy: Boolean) {
         val store = ModelStore(this)
         if (!store.hasAccess()) throw IOException("Brak dostępu do plików. Zezwól na niego na karcie Modele.")
-        if (!store.dir.isDirectory && !store.dir.mkdirs()) throw IOException("Nie można utworzyć folderu ${ModelStore.FOLDER}.")
+        for (spec in specs) {
+            val dir = store.dirFor(spec)
+            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Nie można utworzyć folderu ${spec.folder}.")
+        }
         // Pliki już na miejscu, ale bez znacznika weryfikacji (ręcznie wgrane, sprzed
         // aktualizacji aplikacji, podmienione): suma decyduje, czy zostają, czy pobieramy od nowa.
-        for (spec in ModelStore.required(composer, synth)) {
+        for (spec in specs) {
             if (store.isPresent(spec) && !store.isReady(spec)) {
                 publish(spec.label, 0, spec.bytes, true)
                 if (!store.verify(spec)) store.file(spec).delete()
             }
         }
         // Najpierw przenoszenie: każde zwalnia tyle, ile zajęło, zanim zacznie się pobieranie.
-        val moved = ModelStore.ALL.filter(store::isLegacy)
-        val missing = moved + store.missing(composer, synth).filterNot { it in moved }
+        val moved = if (moveLegacy) ModelStore.ALL.filter(store::isLegacy) else emptyList()
+        val missing = moved + specs.filterNot(store::isReady).filterNot { it in moved }
         val total = missing.sumOf { it.bytes }
         val download = missing.filterNot { it in moved }
         missing.forEach { if (ModelStore.isSymlink(store.partial(it))) store.partial(it).delete() }
         val needed = (moved.maxOfOrNull { it.bytes } ?: 0L) + download.sumOf { it.bytes - store.partial(it).length() }
-        if (store.dir.usableSpace < needed + RESERVE_BYTES) {
+        // Wszystkie foldery modeli leżą w tej samej pamięci telefonu.
+        if (store.dirFor(specs.first()).usableSpace < needed + RESERVE_BYTES) {
             throw IOException("Za mało miejsca: potrzeba jeszcze ${formatBytes(needed + RESERVE_BYTES)}.")
         }
         var before = 0L
@@ -155,7 +176,7 @@ class DownloadService : Service() {
             store.legacy(spec).delete()
             before += spec.bytes
         }
-        store.cleanLegacy()
+        if (moveLegacy) store.cleanLegacy()
     }
 
     /** Pamięć prywatna i wspólna to różne systemy plików, więc renameTo() tu nie działa. */
@@ -268,9 +289,32 @@ class DownloadService : Service() {
             .build()
     }
 
+    /** Specyfikacja modelu asystenta z extrasów; null = pobieranie modeli muzycznych. */
+    private fun assistantSpecFrom(intent: Intent?): ModelStore.Spec? {
+        val fileName = intent?.getStringExtra(EXTRA_FILE) ?: return null
+        val folder = intent.getStringExtra(EXTRA_FOLDER) ?: return null
+        val url = intent.getStringExtra(EXTRA_URL) ?: return null
+        val sha256 = intent.getStringExtra(EXTRA_SHA256) ?: return null
+        val bytes = intent.getLongExtra(EXTRA_BYTES, 0L)
+        // Usługa nie jest eksportowana, ale specyfikacja z extrasów nie może wskazać
+        // zapisu poza folderami modeli ani pobrania spoza HTTPS.
+        require(folder == ModelStore.FOLDER || folder == ModelStore.LLM_FOLDER) { "zły folder modelu" }
+        require(url.startsWith("https://")) { "zły adres modelu" }
+        require(bytes > 0 && sha256.length == 64 && '/' !in fileName && ".." !in fileName) { "zła specyfikacja modelu" }
+        return ModelStore.Spec(
+            fileName, intent.getStringExtra(EXTRA_LABEL) ?: fileName, bytes, sha256, folder, url,
+        )
+    }
+
     companion object {
         private const val EXTRA_COMPOSER = "composer"
         private const val EXTRA_SYNTH = "synth"
+        private const val EXTRA_FILE = "assistantFile"
+        private const val EXTRA_LABEL = "assistantLabel"
+        private const val EXTRA_BYTES = "assistantBytes"
+        private const val EXTRA_SHA256 = "assistantSha256"
+        private const val EXTRA_FOLDER = "assistantFolder"
+        private const val EXTRA_URL = "assistantUrl"
         private const val MAX_FAILURES = 5
         private const val RESERVE_BYTES = 500_000_000L
 
@@ -286,6 +330,20 @@ class DownloadService : Service() {
             ContextCompat.startForegroundService(
                 context, Intent(context, DownloadService::class.java)
                     .putExtra(EXTRA_COMPOSER, composer.name).putExtra(EXTRA_SYNTH, synth.name),
+            )
+        }
+
+        /** Jeden model asystenta (Modele/LLM). Bez autopobierania: woła tylko UI po zgodzie. */
+        fun startAssistant(context: Context, spec: ModelStore.Spec) {
+            _state.value = DownloadState.Running("Łączenie", 0, 0, false)
+            ContextCompat.startForegroundService(
+                context, Intent(context, DownloadService::class.java)
+                    .putExtra(EXTRA_FILE, spec.fileName)
+                    .putExtra(EXTRA_LABEL, spec.label)
+                    .putExtra(EXTRA_BYTES, spec.bytes)
+                    .putExtra(EXTRA_SHA256, spec.sha256)
+                    .putExtra(EXTRA_FOLDER, spec.folder)
+                    .putExtra(EXTRA_URL, spec.url),
             )
         }
 

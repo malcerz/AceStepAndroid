@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -71,6 +72,8 @@ private val colors = darkColorScheme(
 fun AceStepTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = colors, content = content)
 
 private enum class Tab(val label: String, val icon: ImageVector) {
+    // Asystent pierwszy i domyślny; Twórz zostaje pełnoprawnym trybem ręcznym.
+    Assistant("Asystent", Icons.Rounded.SmartToy),
     Create("Twórz", Icons.Rounded.AutoAwesome),
     Songs("Piosenki", Icons.Rounded.LibraryMusic),
     Models("Modele", Icons.Rounded.Memory),
@@ -78,7 +81,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun AceStepApp(vm: MainViewModel = viewModel()) {
-    var tab by rememberSaveable { mutableStateOf(Tab.Create) }
+    var tab by rememberSaveable { mutableStateOf(Tab.Assistant) }
     val snackbar = remember { SnackbarHostState() }
     val message by vm.message.collectAsStateWithLifecycle()
     val engine by vm.engine.collectAsStateWithLifecycle()
@@ -121,6 +124,7 @@ fun AceStepApp(vm: MainViewModel = viewModel()) {
             UpdateCard(update, vm::installUpdate)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
+                    Tab.Assistant -> AssistantScreen(vm)
                     Tab.Create -> CreateScreen(vm, openModels = { tab = Tab.Models })
                     Tab.Songs -> SongsScreen(vm, reuse = { vm.reuse(it); tab = Tab.Create })
                     Tab.Models -> ModelsScreen(vm)

@@ -12,3 +12,5 @@ local.properties
 /native-out/
 /native-src/
 /app/src/main/jniLibs/
+/native/assistant-src/
+/native/assistant-out/

@@ -11,7 +11,7 @@
     <!-- Aktualizacje z GitHub Releases. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
-    <!-- Modele leżą jawnie w Modele/Music, a silnik (kod natywny) otwiera je po ścieżce. -->
+    <!-- Modele leżą jawnie w Modele/Music i Modele/LLM, a kod natywny otwiera je po ścieżce. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
@@ -44,6 +44,17 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Lokalne generowanie muzyki na NPU, uruchamiane przez użytkownika" />
+        </service>
+
+        <!-- Asystent LLM na NPU: osobny proces z tego samego powodu co silnik muzyczny. -->
+        <service
+            android:name=".assistant.AssistantService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":assistant">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lokalne generowanie odpowiedzi asystenta na NPU, uruchamiane przez użytkownika" />
         </service>
 
         <service
