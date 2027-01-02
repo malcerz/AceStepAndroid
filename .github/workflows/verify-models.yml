@@ -2,9 +2,8 @@ name: Test silnika na prawdziwych modelach (CPU)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['native/**', '.github/workflows/verify-models.yml']
+  # Wywoływany z build.yml przed wydaniem, gdy zmienił się silnik albo specyfikacje modeli.
+  workflow_call:
 
 permissions:
   contents: read
