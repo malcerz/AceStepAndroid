@@ -3,6 +3,10 @@ name: Test przerywania (emulator)
 on:
   pull_request:
   workflow_dispatch:
+  # Też po scaleniu do main: PR mógł przejść na starszym kodzie niż wynik merge'a.
+  push:
+    branches: [main]
+    paths: ['app/**', 'native/stub/**', 'gradle/**', '*.gradle.kts', '.github/workflows/engine-tests.yml']
 
 permissions:
   contents: read

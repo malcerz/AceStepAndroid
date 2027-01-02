@@ -38,6 +38,12 @@ object Updater {
 
     private var lastCheck = 0L
 
+    /** Chroni przejścia stanu między check() a install() przed wyścigiem wątków. */
+    private val stateLock = Any()
+
+    /** Trwa pobieranie/instalacja; drugie install() i nadpisanie stanu przez check() są zablokowane. */
+    private var installing = false
+
     fun installedVersion(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
 
@@ -50,17 +56,23 @@ object Updater {
         val latest = withContext(Dispatchers.IO) { fetchLatest() }
         lastCheck = now
         val newer = latest?.takeIf { isNewer(it.version, installedVersion(context)) }
-        _state.value = if (newer != null) UpdateState.Available(newer) else UpdateState.None
+        synchronized(stateLock) {
+            // Instalacja mogła ruszyć, gdy check() czekało na sieć; jej stanu nie nadpisujemy.
+            val s = _state.value
+            if (installing || s is UpdateState.Downloading || s is UpdateState.Installing) return true
+            _state.value = if (newer != null) UpdateState.Available(newer) else UpdateState.None
+        }
         return newer != null
     }
 
     suspend fun install(context: Context) {
-        val update = when (val s = _state.value) {
-            is UpdateState.Available -> s.update
-            is UpdateState.Installing -> s.update
-            else -> return
+        val update = synchronized(stateLock) {
+            if (installing) return
+            val available = _state.value as? UpdateState.Available ?: return
+            installing = true
+            _state.value = UpdateState.Downloading(available.update, 0)
+            available.update
         }
-        _state.value = UpdateState.Downloading(update, 0)
         try {
             withContext(Dispatchers.IO) { downloadAndCommit(context.applicationContext, update) }
         } catch (e: CancellationException) {
@@ -68,6 +80,8 @@ object Updater {
             throw e
         } catch (e: Exception) {
             _state.value = UpdateState.Available(update, "Aktualizacja nie powiodła się: ${e.message}")
+        } finally {
+            synchronized(stateLock) { installing = false }
         }
     }
 

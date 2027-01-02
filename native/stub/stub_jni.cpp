@@ -1,6 +1,7 @@
 // Atrapa silnika do testów na emulatorze: te same funkcje JNI i zgłoszenia postępu, bez modeli.
-// Zachowanie wybiera opis: HANG (wisi i ignoruje przerwanie), HANG_MAIN (wisi też samo cancel()),
-// CRASH (abort w trakcie); każdy inny generuje krótki ton.
+// Zachowanie wybiera opis, tak samo w generate i compose: HANG (wisi i ignoruje przerwanie),
+// HANG_MAIN (wisi też samo cancel()), CRASH (abort w trakcie), EMPTY (null bez anulowania);
+// każdy inny generuje krótki ton albo zwraca opis i tekst bez zmian.
 
 #include <jni.h>
 
@@ -21,6 +22,7 @@ static std::atomic<bool> g_cancel{ false };
 static std::atomic<bool> g_block_cancel{ false };
 
 static std::string str(JNIEnv * env, jbyteArray a) {
+    if (!a) return {};
     std::string s((size_t) env->GetArrayLength(a), '\0');
     env->GetByteArrayRegion(a, 0, (jsize) s.size(), reinterpret_cast<jbyte *>(&s[0]));
     return s;
@@ -42,11 +44,16 @@ JNI_FN(void, redirectLogs)(JNIEnv * env, jobject, jbyteArray path) {
     if (fd >= 0) { dup2(fd, 2); close(fd); }
 }
 JNI_FN(jlong, create)(JNIEnv *, jobject, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jbyteArray, jint) {
+    // Nowy silnik w tym samym procesie nie dziedziczy blokady po poprzednim zleceniu.
+    g_cancel = false;
+    g_block_cancel = false;
     nap(300);
     return 1;
 }
-JNI_FN(jbyteArray, backendName)(JNIEnv * env, jobject, jlong) { return bytes(env, "STUB"); }
-JNI_FN(void, cancel)(JNIEnv *, jobject, jlong) {
+// Jak w prawdziwym JNI: handle = 0 to brak silnika, nie dereferencjonujemy go.
+JNI_FN(jbyteArray, backendName)(JNIEnv * env, jobject, jlong handle) { return bytes(env, handle ? "STUB" : ""); }
+JNI_FN(void, cancel)(JNIEnv *, jobject, jlong handle) {
+    if (!handle) return;
     if (g_block_cancel) hang();
     g_cancel = true;
 }
@@ -55,7 +62,9 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong, jbyteArray caption,
                                jbyteArray, jintArray, jfloat duration, jint, jlong, jint, jfloat, jfloat, jint, jfloat,
                                jbyteArray out_path, jobject listener) {
     const std::string mode = str(env, caption);
+    // Każde zlecenie zaczyna z czystymi flagami; blokada cancel należy tylko do swojego zlecenia.
     g_cancel = false;
+    g_block_cancel = false;
     jmethodID on = env->GetMethodID(env->GetObjectClass(listener), "onProgress", "(Ljava/lang/String;II)V");
     auto report = [&](const char * stage, int step, int total) {
         jstring s = env->NewStringUTF(stage);
@@ -65,6 +74,7 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong, jbyteArray caption,
     };
     report("lm", 0, 1);
     nap(300);
+    if (mode == "EMPTY") return nullptr;
     const int codes = (int) duration * 5;
     for (int i = 0; i < 80; i += 8, nap(40)) if (!report("lm", i + 1, -1)) return nullptr;
     for (int i = 0; i < codes; i += 8, nap(40)) {
@@ -88,5 +98,51 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong, jbyteArray caption,
     jobjectArray out = env->NewObjectArray(6, env->FindClass("[B"), nullptr);
     const std::string fields[] = { mode, "[Verse]\ntest", "C major", "pl", "120|4|7|1", "1,2,3" };
     for (int i = 0; i < 6; i++) env->SetObjectArrayElement(out, i, bytes(env, fields[i]));
+    return out;
+}
+
+// Sam tekst, bez dźwięku: zwraca [opis, tekst, tonacja, język, "bpm|metrum"], zachowując to,
+// co podano, i uzupełniając braki tak jak generate. Bez tej funkcji emulator padał na
+// UnsatisfiedLinkError przy pierwszym rozszerzaniu opisu.
+JNI_FN(jobjectArray, compose)(JNIEnv * env, jobject, jlong, jbyteArray caption, jbyteArray lyrics, jbyteArray language,
+                              jbyteArray keyscale, jbyteArray timesignature, jfloat, jint bpm, jlong, jfloat, jfloat,
+                              jint, jboolean, jobject listener) {
+    const std::string mode = str(env, caption);
+    g_cancel = false;
+    g_block_cancel = false;
+    jmethodID on = env->GetMethodID(env->GetObjectClass(listener), "onProgress", "(Ljava/lang/String;II)V");
+    auto report = [&](const char * stage, int step, int total) {
+        jstring s = env->NewStringUTF(stage);
+        env->CallVoidMethod(listener, on, s, step, total);
+        env->DeleteLocalRef(s);
+        return !g_cancel;
+    };
+    report("lm", 0, 1);
+    nap(300);
+    if (mode == "EMPTY") return nullptr;
+    for (int i = 0; i < 80; i += 8, nap(40)) {
+        if (i > 40) {
+            if (mode == "HANG") hang();
+            if (mode == "HANG_MAIN") { g_block_cancel = true; hang(); }
+            if (mode == "CRASH") abort();
+        }
+        if (!report("lm", i + 1, -1)) return nullptr;
+    }
+    auto or_default = [](const std::string & value, const char * fallback) {
+        return value.empty() ? std::string(fallback) : value;
+    };
+    const std::string fields[] = {
+        or_default(mode, "test"),
+        or_default(str(env, lyrics), "[Verse]\ntest"),
+        or_default(str(env, keyscale), "C major"),
+        or_default(str(env, language), "pl"),
+        std::to_string(bpm > 0 ? bpm : 120) + "|" + or_default(str(env, timesignature), "4/4"),
+    };
+    jobjectArray out = env->NewObjectArray(5, env->FindClass("[B"), nullptr);
+    for (int i = 0; i < 5; i++) {
+        jbyteArray field = bytes(env, fields[i]);
+        env->SetObjectArrayElement(out, i, field);
+        env->DeleteLocalRef(field);
+    }
     return out;
 }

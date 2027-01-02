@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -14,6 +15,8 @@ import android.os.RemoteException
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface EngineState {
     data object Idle : EngineState
@@ -29,8 +32,12 @@ class EngineClient(private val context: Context) {
     private val _state = MutableStateFlow<EngineState>(EngineState.Idle)
     val state: StateFlow<EngineState> = _state
 
-    /** Proces silnika. Silnik może w nim utknąć na dobre, dlatego UI musi umieć go zabić. */
-    private class EngineProcess {
+    /**
+     * Proces silnika. Silnik może w nim utknąć na dobre, dlatego UI musi umieć go zabić.
+     * [generation] to numer wiązania, pod którym proces odpowiada (patrz [Msg.TOKEN]); po
+     * odpięciu podmieniamy go na nowy, żeby spóźnione odpowiedzi przestały pasować.
+     */
+    private class EngineProcess(var generation: Long) {
         var pid = 0
         @Volatile
         var alive = true
@@ -51,28 +58,36 @@ class EngineClient(private val context: Context) {
     val enginePid get() = process?.takeIf { it.alive }?.pid ?: 0
 
     private val replies = Messenger(Handler(Looper.getMainLooper()) { msg ->
+        val current = process
         val pid = msg.data.getInt(Msg.PID)
-        if (msg.what == Msg.HELLO) process?.pid = pid
-        // Spóźnione wiadomości od procesu, którego już nie używamy, nie mogą zmienić stanu nowego zlecenia.
-        if (pid == process?.pid) {
-            when (msg.what) {
-                Msg.PROGRESS -> {
-                    pending = null
-                    _state.value = EngineState.Running(
-                        jobProgressFrom(msg.data), (_state.value as? EngineState.Running)?.cancelling == true,
-                    )
+        // Spóźnione wiadomości z poprzedniego wiązania nie mogą zmienić stanu nowego zlecenia
+        // ani nadpisać PID nowego procesu; rozstrzyga numer wiązania, nie sam PID.
+        if (current != null && msg.data.getLong(Msg.TOKEN) == current.generation) {
+            if (msg.what == Msg.HELLO) {
+                // PID ustala pierwsze HELLO tego wiązania; inne w tym samym wiązaniu jest spóźnione.
+                if (current.pid == 0 && pid > 0) current.pid = pid
+            } else if (pid == current.pid) {
+                when (msg.what) {
+                    Msg.PROGRESS -> {
+                        pending = null
+                        _state.value = EngineState.Running(
+                            jobProgressFrom(msg.data), (_state.value as? EngineState.Running)?.cancelling == true,
+                        )
+                    }
+                    Msg.DONE -> finish(EngineState.Done(msg.data.getString("id").orEmpty()))
+                    Msg.COMPOSED -> finish(EngineState.Composed(Composition.from(msg.data)))
+                    Msg.CANCELLED -> finish(EngineState.Idle, processGone = msg.data.getBoolean(Msg.KILLED))
+                    Msg.FAILED -> finish(EngineState.Failed(msg.data.getString("error").orEmpty()), processGone = true)
                 }
-                Msg.DONE -> finish(EngineState.Done(msg.data.getString("id").orEmpty()))
-                Msg.COMPOSED -> finish(EngineState.Composed(Composition.from(msg.data)))
-                Msg.CANCELLED -> finish(EngineState.Idle, processGone = msg.data.getBoolean(Msg.KILLED))
-                Msg.FAILED -> finish(EngineState.Failed(msg.data.getString("error").orEmpty()), processGone = true)
             }
         }
         true
     })
 
     /** Podpina się do generowania, które trwa od poprzedniego uruchomienia UI. Niczego nie startuje. */
-    fun attachIfRunning() = bind(0)
+    fun attachIfRunning() {
+        if (service == null) bind(0)
+    }
 
     fun generate(request: GenerationRequest) {
         if (_state.value is EngineState.Running) return
@@ -89,14 +104,34 @@ class EngineClient(private val context: Context) {
     private fun startFresh(request: GenerationRequest) {
         val old = process
         unbind()
+        var nextKillAt = OLD_PROCESS_KILL_MS
         fun await(waitedMs: Long) {
             if (pending !== request) return
-            if (old?.alive == true && waitedMs < OLD_PROCESS_LIMIT_MS) {
-                if (waitedMs == OLD_PROCESS_KILL_MS) kill(old)
-                main.postDelayed({ await(waitedMs + POLL_MS) }, POLL_MS)
-            } else {
-                // Jądro zwalnia bufory NPU chwilę po śmierci procesu.
-                main.postDelayed({ if (pending === request) bind(Context.BIND_AUTO_CREATE) }, if (old != null) SETTLE_MS else 0)
+            when {
+                old == null || !old.alive -> {
+                    // Jądro zwalnia bufory NPU chwilę po śmierci procesu.
+                    main.postDelayed(
+                        { if (pending === request) bind(Context.BIND_AUTO_CREATE) },
+                        if (old != null) SETTLE_MS else 0,
+                    )
+                }
+                // Nigdy nie bindujemy do żywego starego procesu: przyjąłby zlecenie na starych
+                // modelach. Zamiast tego powtarzamy kill, a po limicie zgłaszamy błąd; limit
+                // osiąga praktycznie tylko proces o nieznanym PID, którego nie da się zabić.
+                waitedMs >= OLD_PROCESS_LIMIT_MS -> finish(
+                    EngineState.Failed(
+                        "Poprzedni proces silnika nie zakończył się, więc nie startuję nowego na starych modelach. " +
+                            "Spróbuj ponownie za chwilę.",
+                    ),
+                    processGone = true,
+                )
+                else -> {
+                    if (old.pid > 0 && waitedMs >= nextKillAt) {
+                        kill(old)
+                        nextKillAt = waitedMs + OLD_PROCESS_KILL_RETRY_MS
+                    }
+                    main.postDelayed({ await(waitedMs + POLL_MS) }, POLL_MS)
+                }
             }
         }
         await(0)
@@ -105,7 +140,13 @@ class EngineClient(private val context: Context) {
     /** Przerywa zawsze: najpierw grzecznie, a gdy silnik nie reaguje, zabijając jego proces. */
     fun cancel() {
         val running = _state.value as? EngineState.Running ?: return
-        if (pending != null && service == null) return finish(EngineState.Idle, processGone = true)
+        if (pending != null && service == null) {
+            // Zlecenie jeszcze nie ruszyło: czekamy w startFresh na śmierć starego procesu albo
+            // na połączenie. Samo porzucenie zlecenia zostawiłoby ciepły proces z modelami w RAM,
+            // więc zabijamy go od razu; oczekiwanie w startFresh samo się skończy, bo pending znika.
+            process?.let(::kill)
+            return finish(EngineState.Idle, processGone = true)
+        }
         if (running.cancelling) return
         _state.value = running.copy(cancelling = true)
         send(Msg.CANCEL)
@@ -133,17 +174,32 @@ class EngineClient(private val context: Context) {
         if (_state.value !is EngineState.Running) unbind()
     }
 
-    /** UI znika; rozpoczęte generowanie trwa dalej w usłudze. */
+    /**
+     * UI znika; rozpoczęte generowanie trwa dalej w usłudze, a gotowa piosenka i tak ląduje na
+     * dysku. Stan Running nie może zostać na zawsze, więc wraca do Idle razem z porzuconym
+     * zleceniem i odliczaniem przymusowego przerwania; po powrocie attachIfRunning odtworzy
+     * Running z postępu, jeśli generowanie jeszcze trwa. Oczekiwanie w startFresh kończy się
+     * samo, bo pending znika, a spóźnione odpowiedzi odrzuca unbind().
+     */
     fun detach() {
-        main.removeCallbacksAndMessages(null)
+        pending = null
+        keepLoaded = false
+        main.removeCallbacks(forceCancel)
+        if (_state.value is EngineState.Running) _state.value = EngineState.Idle
         unbind()
     }
 
     private fun bind(flags: Int) {
         val c = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                if (connection !== this) return
-                val p = EngineProcess()
+                if (connection !== this) {
+                    // Połączenie porzucone przed zestawieniem (cancel, detach): zwalniamy je,
+                    // żeby świeżo utworzony proces usługi nie został bez potrzeby.
+                    runCatching { context.unbindService(this) }
+                    return
+                }
+                // Każde zestawienie połączenia to nowe wiązanie, także ponowne po śmierci procesu.
+                val p = EngineProcess(nextGeneration())
                 process = p
                 loaded = null
                 try {
@@ -192,7 +248,9 @@ class EngineClient(private val context: Context) {
         try {
             service?.send(Message.obtain(null, what).apply {
                 replyTo = replies
-                request?.let { data = it.toBundle() }
+                data = (request?.toBundle() ?: Bundle()).apply {
+                    putLong(Msg.TOKEN, process?.generation ?: 0L)
+                }
             })
         } catch (_: RemoteException) {
             service = null
@@ -206,25 +264,46 @@ class EngineClient(private val context: Context) {
         _state.value = state
     }
 
-    /** [process] zostaje, bo następne zlecenie musi poczekać na jego koniec. */
+    /**
+     * [process] zostaje, bo następne zlecenie musi poczekać na jego koniec, ale numer wiązania
+     * podmieniamy: odpowiedzi spóźnione po odpięciu nie pasują już do żadnego bieżącego wiązania.
+     */
     private fun unbind() {
         connection?.let { runCatching { context.unbindService(it) } }
         connection = null
         service = null
         loaded = null
+        process?.generation = nextGeneration()
     }
 
+    /** Wołane na wątku głównym, więc czyta tylko ogon logu, nie cały plik; komunikat jak dotąd. */
     private fun crashReason(): String {
-        val tail = runCatching { EngineService.logFile(context).readText().takeLast(4000) }.getOrDefault("")
+        val tail = runCatching {
+            RandomAccessFile(EngineService.logFile(context), "r").use { file ->
+                val length = file.length()
+                val start = maxOf(0L, length - LOG_TAIL_BYTES)
+                file.seek(start)
+                val bytes = ByteArray((length - start).toInt())
+                file.readFully(bytes)
+                // Początek ogona może przeciąć znak UTF-8; znaczniki poniżej są ASCII, więc to bez znaczenia.
+                String(bytes, Charsets.UTF_8).takeLast(4000)
+            }
+        }.getOrDefault("")
         return if ("stopped responding" in tail || "ggml-hex: dspqueue" in tail) NPU_STALL else CRASH
     }
 
     companion object {
         private const val POLL_MS = 50L
         private const val OLD_PROCESS_KILL_MS = 500L
-        private const val OLD_PROCESS_LIMIT_MS = 5000L
+        private const val OLD_PROCESS_KILL_RETRY_MS = 1000L
+        private const val OLD_PROCESS_LIMIT_MS = 15_000L
         private const val SETTLE_MS = 400L
         private const val FORCE_CANCEL_MS = 5000L
+        private const val LOG_TAIL_BYTES = 64L * 1024
+
+        /** Wspólny licznik wiązań; spóźniona wiadomość do poprzedniego klienta też ma inny numer. */
+        private val generations = AtomicLong()
+        private fun nextGeneration() = generations.incrementAndGet()
 
         const val CRASH = "Proces silnika został przerwany. Szczegóły są w logu (karta Modele)."
         const val NPU_STALL = "NPU przestało odpowiadać i silnik został zatrzymany. Spróbuj ponownie. " +

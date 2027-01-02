@@ -47,10 +47,12 @@ class EngineClientTest {
 
     private fun <T> onMain(block: suspend () -> T): T = runBlocking { withContext(Dispatchers.Main) { block() } }
 
-    private fun request(caption: String, composer: Composer = Composer.MEDIUM, keep: Boolean = false) = GenerationRequest(
+    private fun request(
+        caption: String, composer: Composer = Composer.MEDIUM, keep: Boolean = false, expand: Expand? = null,
+    ) = GenerationRequest(
         caption = caption, lyrics = "x", language = "pl", keyscale = "", timesignature = "", durationSeconds = 60,
         bpm = 0, seed = -1, steps = 0, sampling = LmSampling(), audioCodes = emptyList(), backend = Backend.NPU,
-        composer = composer, synth = Synth.TURBO, keepLoaded = keep,
+        composer = composer, synth = Synth.TURBO, keepLoaded = keep, expand = expand,
     )
 
     private fun await(timeoutMs: Long, condition: (EngineState) -> Boolean): EngineState =
@@ -149,5 +151,51 @@ class EngineClientTest {
         onMain { client.generate(request("ok")); client.cancel() }
         await(10_000) { it is EngineState.Idle }
         generateSuccessfully(request("ok"))
+    }
+
+    /** Atrapa ma compose, więc rozszerzanie opisu działa też na emulatorze. */
+    @Test
+    fun composeReturnsResult() {
+        onMain { client.generate(request("ok", expand = Expand.CAPTION)) }
+        val end = await(20_000) { it !is EngineState.Running }
+        assertTrue("$end", end is EngineState.Composed)
+        val result = (end as EngineState.Composed).result
+        assertEquals(Expand.CAPTION, result.target)
+        assertEquals("ok", result.caption)
+        assertEquals(120, result.bpm)
+        onMain { client.dismiss() }
+    }
+
+    /** Pusty wynik silnika bez anulowania to błąd dla UI, nie ciche Idle. */
+    @Test
+    fun emptyResultIsFailureNotIdle() {
+        onMain { client.generate(request("EMPTY")) }
+        val end = await(20_000) { it !is EngineState.Running }
+        assertTrue("$end", end is EngineState.Failed)
+        assertTrue((end as EngineState.Failed).message.contains("bez wyniku"))
+        generateSuccessfully(request("ok"))
+    }
+
+    /** Cancel w trakcie oczekiwania na śmierć ciepłego procesu zabija go, nie zostawia w RAM. */
+    @Test
+    fun cancelWhileChangingModelKillsWarmProcess() {
+        generateSuccessfully(request("ok", keep = true))
+        val warm = client.enginePid
+        onMain { client.generate(request("ok", Composer.SMALL, keep = true)); client.cancel() }
+        await(10_000) { it is EngineState.Idle }
+        assertGone(warm)
+        generateSuccessfully(request("ok"))
+    }
+
+    /** Detach nie zostawia Running na zawsze, a attach odtwarza je z trwającego generowania. */
+    @Test
+    fun detachResetsRunningAndAttachRestoresIt() {
+        onMain { client.generate(request("ok")) }
+        await(20_000) { it is EngineState.Running && it.progress != null }
+        onMain { client.detach() }
+        assertEquals(EngineState.Idle, client.state.value)
+        onMain { client.attachIfRunning() }
+        await(10_000) { it is EngineState.Running && it.progress != null }
+        cancelAndWait()
     }
 }

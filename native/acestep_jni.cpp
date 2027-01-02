@@ -102,16 +102,21 @@ JNI_FN(jlong, create)(JNIEnv * env, jobject, jbyteArray text_enc, jbyteArray lm,
     return 0;
 }
 
+// handle = 0 znaczy, że silnika nie ma (create się nie udało); nie dereferencjonujemy pustego uchwytu.
 JNI_FN(jbyteArray, backendName)(JNIEnv * env, jobject, jlong handle) {
+    if (!handle) return to_bytes(env, "");
     return to_bytes(env, engine(handle)->backend_name());
 }
 
-JNI_FN(void, cancel)(JNIEnv *, jobject, jlong handle) { engine(handle)->cancel(); }
+JNI_FN(void, cancel)(JNIEnv *, jobject, jlong handle) {
+    if (handle) engine(handle)->cancel();
+}
 
 // Silnika nie niszczymy: żyje do końca procesu, a pamięć i sesję NPU zwalnia wtedy jądro.
 
 // Sam tekst, bez dźwięku. from_query: z krótkiego opisu powstaje cała piosenka; inaczej LM rozszerza opis i tekst.
-// Zwraca [opis, tekst, tonacja, język, "bpm|metrum"] albo null po anulowaniu.
+// Zwraca [opis, tekst, tonacja, język, "bpm|metrum"] albo null po anulowaniu lub przy braku wyniku;
+// wywołujący rozróżnia to własną flagą anulowania.
 JNI_FN(jobjectArray, compose)(JNIEnv * env, jobject, jlong handle, jbyteArray caption, jbyteArray lyrics,
                               jbyteArray language, jbyteArray keyscale, jbyteArray timesignature, jfloat duration,
                               jint bpm, jlong seed, jfloat temperature, jfloat top_p, jint top_k, jboolean from_query,
@@ -142,7 +147,8 @@ JNI_FN(jobjectArray, compose)(JNIEnv * env, jobject, jlong handle, jbyteArray ca
 }
 
 // Opis trafia do modelu dokładnie tak, jak go wpisano; LM dobiera tylko brakujące tempo, tonację, metrum i język.
-// Zwraca [opis, tekst, tonacja, język, "bpm|metrum|seed|sekundy", kody po przecinku] albo null po anulowaniu.
+// Zwraca [opis, tekst, tonacja, język, "bpm|metrum|seed|sekundy", kody po przecinku] albo null po anulowaniu
+// lub przy pustym wyniku (pusty PCM); wywołujący rozróżnia to własną flagą anulowania.
 JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray caption, jbyteArray lyrics,
                                jbyteArray language, jbyteArray keyscale, jbyteArray timesignature, jintArray codes,
                                jfloat duration, jint bpm, jlong seed, jint steps, jfloat temperature, jfloat top_p,
