@@ -1,7 +1,10 @@
 // Atrapa asystenta do testów na emulatorze: te same funkcje JNI co
 // native/assistant_jni.cpp, bez modelu i NPU. Zachowanie wybiera prompt, tak jak
 // w atrapie silnika: HANG (wisi, ignoruje cancel), CRASH (abort w trakcie),
-// EMPTY (null bez anulowania); każdy inny prompt streamuje atrapę odpowiedzi.
+// EMPTY (null bez anulowania). Prompt projektu (niepusta gramatyka GBNF albo
+// znacznik PROJEKT_JSON z AssistantPrompt) streamuje przykładowy JSON projektu,
+// który parseProject ma przyjąć bez błędów walidacji; każdy inny prompt
+// streamuje atrapę odpowiedzi. Gramatyka nie jest tu sprawdzana.
 // Budowanie jak atrapy silnika, np.:
 //   clang++ --target=x86_64-linux-android31 -std=c++17 -O1 -Wall -shared -fPIC
 //     -static-libstdc++ native/stub/assistant_stub_jni.cpp
@@ -63,12 +66,15 @@ JNI_FN(jbyteArray, backendInfo)(JNIEnv * env, jobject, jlong handle) {
                           "\nmodel=STUB\nlayers=0\nctx=4096\nloadMs=300.0\navailableDevices=CPU\n");
 }
 
-JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray prompt_arg, jint,
-                               jfloat, jfloat, jint, jlong, jobject listener) {
+JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray prompt_arg,
+                               jbyteArray grammar_arg, jint, jfloat, jfloat, jint, jlong,
+                               jobject listener) {
     if (!handle) return nullptr;
     Stub * s = stub(handle);
     s->cancel = false;
     const std::string mode = str(env, prompt_arg);
+    const bool project = !str(env, grammar_arg).empty() ||
+                         mode.find("PROJEKT_JSON") != std::string::npos;
     nap(300);  // atrapa prefillu
     if (mode == "EMPTY") return nullptr;
     if (mode == "HANG") hang();
@@ -78,7 +84,21 @@ JNI_FN(jobjectArray, generate)(JNIEnv * env, jobject, jlong handle, jbyteArray p
     if (listener) {
         on_token = env->GetMethodID(env->GetObjectClass(listener), "onToken", "([B)Z");
     }
-    const std::vector<std::string> pieces = { "Atrapa ", "odpowiedzi ", "asystenta", "." };
+    // Przykładowy projekt w kawałkach (też w środku napisów i znaków \n JSON-a),
+    // żeby streaming i parsowanie w UI miały co składać. Trzymać w zgodzie
+    // ze schematem AssistantProject i testem parseProject.
+    const std::vector<std::string> project_pieces = {
+        "{\"title\":\"Atrapa nad zatoką\",\"caption\":\"warm Polish indie pop, acoustic guitar, "
+        "soft female vocal, gentle drums, nostalgic mood, clean modern production\","
+        "\"lyrics\":\"[Verse]\\nRano nad zatoką mgła się snuje\\n",
+        "Cisza pachnie solą i deszczem\\n[Chorus]\\nWracam tam, gdzie światło śpi\\n"
+        "Gdzie serce bije wolniej niż czas\",",
+        "\"vocalLanguage\":\"pl\",\"bpm\":96,\"keyscale\":\"C major\",\"timeSignature\":\"4\","
+        "\"durationSec\":180,\"instrumental\":false}",
+    };
+    const std::vector<std::string> pieces =
+        project ? project_pieces
+                : std::vector<std::string>{ "Atrapa ", "odpowiedzi ", "asystenta", "." };
     std::string text;
     long generated = 0;
     for (const std::string & piece : pieces) {

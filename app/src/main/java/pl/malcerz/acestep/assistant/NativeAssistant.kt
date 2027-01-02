@@ -33,12 +33,15 @@ object NativeAssistant {
 
     /**
      * [prompt]: gotowy tekst z szablonem czatu (tokeny specjalne są rozpoznawane,
-     * parse_special=true po stronie natywnej). Zwraca [tekst, statystyki klucz=wartość]
-     * albo null po anulowaniu; statystyki po anulowaniu czyta się przez [stats].
-     * Błąd = RuntimeException.
+     * parse_special=true po stronie natywnej). [grammar]: gramatyka GBNF (root "root")
+     * wymuszająca kształt odpowiedzi, np. JSON projektu; pusta = brak ograniczeń.
+     * Gramatyka jest pierwszym samplerem w łańcuchu, więc działa też przy greedy
+     * (temperature <= 0). Zwraca [tekst, statystyki klucz=wartość] albo null po
+     * anulowaniu; statystyki po anulowaniu czyta się przez [stats].
+     * Błąd (też wadliwa gramatyka) = RuntimeException.
      */
     external fun generate(
-        handle: Long, prompt: ByteArray, maxTokens: Int,
+        handle: Long, prompt: ByteArray, grammar: ByteArray, maxTokens: Int,
         temperature: Float, topP: Float, topK: Int, seed: Long,
         listener: Listener,
     ): Array<ByteArray>?

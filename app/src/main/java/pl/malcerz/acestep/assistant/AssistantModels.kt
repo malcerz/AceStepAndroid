@@ -35,7 +35,7 @@ object AssistantModels {
     val QWEN3_4B = AssistantModel(
         id = "qwen3-4b-instruct-2507-q8_0",
         label = "Qwen3-4B-Instruct-2507 Q8_0",
-        note = "Zalecany do spike'a; dobry polski, kontekst 4096",
+        note = "Domyślny; szybki, dobry polski i angielski caption, kontekst 4096",
         license = "Apache-2.0",
         spec = ModelStore.Spec(
             fileName = "Qwen3-4B-Instruct-2507-Q8_0.gguf",
