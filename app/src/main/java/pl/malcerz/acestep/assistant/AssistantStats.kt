@@ -67,3 +67,20 @@ fun parseAssistantBackendInfo(raw: String): AssistantBackendInfo {
         availableDevices = kv["availableDevices"].orEmpty(),
     )
 }
+
+/** Statystyki jako tekst do skopiowania/udostępnienia (raport z testu na telefonie). */
+fun formatAssistantStatsText(stats: AssistantStats, modelLabel: String): String = buildString {
+    appendLine("Asystent AceStepAndroid — statystyki testu")
+    appendLine("Model: $modelLabel")
+    appendLine("Urządzenia: ${stats.devices.ifBlank { "—" }}")
+    appendLine("Load: ${"%.0f".format(stats.loadMs)} ms")
+    appendLine("TTFT: ${"%.0f".format(stats.ttftMs)} ms")
+    appendLine("Prefill: ${"%.2f".format(stats.prefillTokPerSec)} tok/s")
+    appendLine("Decode: ${"%.2f".format(stats.decodeTokPerSec)} tok/s")
+    appendLine("Tokeny promptu: ${stats.promptTokens}")
+    appendLine("Wygenerowane tokeny: ${stats.generatedTokens}")
+    appendLine("Czas całkowity: ${"%.0f".format(stats.totalMs)} ms")
+    appendLine("Fallback na CPU: ${stats.cpuFallbackMentions}")
+    appendLine("Wzmianki o CPU w logu: ${stats.cpuLogMentions}")
+    if (stats.cancelled) appendLine("Przerwano: tak")
+}

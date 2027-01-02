@@ -1,6 +1,9 @@
 package pl.malcerz.acestep.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -50,6 +53,7 @@ import pl.malcerz.acestep.MainViewModel
 import pl.malcerz.acestep.assistant.AssistantModel
 import pl.malcerz.acestep.assistant.AssistantState
 import pl.malcerz.acestep.assistant.AssistantStats
+import pl.malcerz.acestep.assistant.formatAssistantStatsText
 import pl.malcerz.acestep.data.DownloadState
 import pl.malcerz.acestep.data.ModelStore
 import pl.malcerz.acestep.data.formatBytes
@@ -370,7 +374,7 @@ fun AssistantScreen(vm: MainViewModel) {
             }
         }
 
-        stats?.let { AssistantStatsCard(it) }
+        stats?.let { AssistantStatsCard(it, selected.label) }
     }
 
     confirmSoc?.let { model ->
@@ -457,7 +461,8 @@ private fun AssistantModelRow(
 }
 
 @Composable
-private fun AssistantStatsCard(stats: AssistantStats) {
+private fun AssistantStatsCard(stats: AssistantStats, modelLabel: String) {
+    val context = LocalContext.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Statystyki ostatniego testu", style = MaterialTheme.typography.titleMedium)
@@ -491,6 +496,23 @@ private fun AssistantStatsCard(stats: AssistantStats) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(
+                        ClipData.newPlainText("Statystyki asystenta", formatAssistantStatsText(stats, modelLabel)),
+                    )
+                }) { Text("Kopiuj statystyki") }
+                OutlinedButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, formatAssistantStatsText(stats, modelLabel))
+                    context.startActivity(Intent.createChooser(send, "Udostępnij statystyki"))
+                }) { Text("Udostępnij") }
+            }
+            Text(
+                "Pełny log (silnik i asystent) udostępnisz w zakładce Modele: Log silnika → Udostępnij.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
