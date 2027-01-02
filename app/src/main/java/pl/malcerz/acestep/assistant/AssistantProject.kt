@@ -81,10 +81,12 @@ object AssistantProjectJson {
      * GBNF dla llama_sampler_init_grammar (root "root"). Zakresy bpm (0 albo
      * 30..300), durationSec (10..240), metrum, tonacji i kodu języka są wpisane
      * w gramatykę, więc model nie może wygenerować wartości spoza nich.
+     * Bez reguły ws między elementami: token {" Qwena przekracza granicę
+     * literałów { i "title", a pusty ws wywala stos gramatyki llama.cpp
+     * ("Unexpected empty grammar stack"); JSON ma być zwarty.
      */
     val GRAMMAR: String = """
-        root ::= ws "{" ws "\"title\"" ws ":" ws string "," ws "\"caption\"" ws ":" ws string "," ws "\"lyrics\"" ws ":" ws string "," ws "\"vocalLanguage\"" ws ":" ws language "," ws "\"bpm\"" ws ":" ws bpm "," ws "\"keyscale\"" ws ":" ws keyscale "," ws "\"timeSignature\"" ws ":" ws timesignature "," ws "\"durationSec\"" ws ":" ws duration "," ws "\"instrumental\"" ws ":" ws boolean ws "}" ws
-        ws ::= [ \t\n]*
+        root ::= "{" "\"title\"" ":" string "," "\"caption\"" ":" string "," "\"lyrics\"" ":" string "," "\"vocalLanguage\"" ":" language "," "\"bpm\"" ":" bpm "," "\"keyscale\"" ":" keyscale "," "\"timeSignature\"" ":" timesignature "," "\"durationSec\"" ":" duration "," "\"instrumental\"" ":" boolean "}"
         string ::= "\"" (
           [^"\\x7F\x00-\x1F] |
           "\\" (["\\bfnrt/] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])

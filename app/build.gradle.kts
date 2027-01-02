@@ -12,8 +12,8 @@ android {
         // uses-native-library (dostęp do libcdsprpc.so, czyli do NPU) działa od Androida 12.
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.1"
+        versionCode = 12
+        versionName = "0.6.2"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
