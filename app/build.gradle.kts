@@ -12,9 +12,10 @@ android {
         // uses-native-library (dostęp do libcdsprpc.so, czyli do NPU) działa od Androida 12.
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.4.1"
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // Podpis z sekretów GitHub Actions (te same nazwy co w AndroidBrama); lokalnie, bez nich, klucz debug.
@@ -32,6 +33,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Testy na emulatorze z atrapą silnika (native/stub).
+            ndk { abiFilters += "x86_64" }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (hasSigningKey) "shared" else "debug")
@@ -71,4 +76,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

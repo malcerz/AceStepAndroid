@@ -1,0 +1,64 @@
+diff --git a/src/ggml-hexagon/ggml-hexagon.cpp b/src/ggml-hexagon/ggml-hexagon.cpp
+index 7d2e8c2..a428859 100644
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -1742,7 +1742,19 @@ struct ggml_hexagon_opqueue {
+ };
+ 
+ // Flush HTP response queue i.e wait for all outstanding requests to complete
++// A DSP process that died or stalled is not always reported through the queue, and
++// polling would then spin forever with no way to cancel. Give up loudly instead.
++static int64_t ggml_hexagon_stall_limit_us() {
++    static const int64_t limit = [] {
++        const char * s = getenv("GGML_HEXAGON_STALL_SEC");
++        const int64_t sec = s ? atoll(s) : 60;
++        return (sec > 0 ? sec : 60) * 1000000;
++    }();
++    return limit;
++}
++
+ void ggml_hexagon_session::flush_pending(bool all) {
++    int64_t  last_response = ggml_time_us();
+     uint64_t wait_start = opt_profile ? ggml_time_us() : 0;
+     while (this->op_pending) {
+         struct htp_opbatch_rsp rsp;
+@@ -1753,12 +1765,20 @@ void ggml_hexagon_session::flush_pending(bool all) {
+         uint32_t               n_dbufs;
+ 
+         // Read response packet from queue
+-        const uint32_t timeo = opt_oppoll ? 0 : DSPQUEUE_TIMEOUT;
++        // Poll for the usual short batches, then sleep in the driver: that frees the
++        // CPU core and is the path that reports a dead DSP process as an error.
++        const int64_t  waited = ggml_time_us() - last_response;
++        const uint32_t timeo  = (opt_oppoll && waited < 500000) ? 0 : DSPQUEUE_TIMEOUT;
+ 
+         int err = dspqueue_read(this->queue, &flags, 1, &n_dbufs, &dbuf, sizeof(rsp), &rsp_size, (uint8_t *) &rsp, timeo);
+         if (err == AEE_EEXPIRED || err == AEE_EWOULDBLOCK) {
++            if (waited > ggml_hexagon_stall_limit_us()) {
++                GGML_ABORT("ggml-hex: %s NPU stopped responding: no reply for %lld s, %d batches pending\n",
++                           this->c_name(), (long long) (waited / 1000000), (int) this->op_pending);
++            }
+             continue;
+         }
++        last_response = ggml_time_us();
+ 
+         if (err != 0) {
+             GGML_ABORT("ggml-hex: dspqueue_read failed: 0x%08x\n", (unsigned) err);
+diff --git a/src/ggml-hexagon/htp/main.c b/src/ggml-hexagon/htp/main.c
+index 1fd52cc..1a96c37 100644
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -228,7 +228,12 @@ AEEResult htp_iface_munmap(remote_handle64 handle, uint32 fd) {
+ 
+ static void vtcm_acquire(struct htp_context * ctx) {
+     if (!ctx->vtcm_valid) {
+-        int err = HAP_compute_res_acquire_cached(ctx->vtcm_rctx, 1000000u);
++        // Another NPU client (the camera, a system AI feature, a session that is still
++        // shutting down) may hold VTCM for longer than a second. Wait for it, up to 30 s.
++        int err = -1;
++        for (int i = 0; i < 30 && err != 0; i++) {
++            err = HAP_compute_res_acquire_cached(ctx->vtcm_rctx, 1000000u);
++        }
+         if (err != 0) {
+             FARF(ERROR, "ggml-hex: failed to acquire VTCM: 0x%08x", (unsigned)err);
+             abort();

@@ -15,3 +15,5 @@ fetch "$GGML_REPO" "$GGML_REF" "$PWD/native-src/ggml-src"
 # Poprawki silnika; checkout -f pozwala uruchomić skrypt ponownie.
 git -C native-src/engine checkout -qf HEAD
 for p in native/patches/*.patch; do git -C native-src/engine apply --verbose "$PWD/$p"; done
+git -C native-src/ggml-src checkout -qf HEAD
+for p in native/patches/ggml/*.patch; do git -C native-src/ggml-src apply --verbose "$PWD/$p"; done

@@ -3,6 +3,7 @@ package pl.malcerz.acestep.engine
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -28,7 +29,12 @@ import pl.malcerz.acestep.data.Ram
 import pl.malcerz.acestep.data.RamPeak
 import pl.malcerz.acestep.data.Song
 import pl.malcerz.acestep.data.SongStore
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -44,16 +50,25 @@ class EngineService : Service() {
     // Tylko wątek główny.
     private var client: Messenger? = null
     private var busy = false
-    private var lastProgress: Bundle? = null
+    private var tracker: ProgressTracker? = null
+    private var lastReportAt = 0L
+    private var stallLimitMs = 0L
 
-    /** Uchwyt jest używany przez cancel() z wątku głównego w trakcie generate(). */
-    private val handleLock = Any()
+    /**
+     * Uchwyt jest używany przez cancel() z wątku głównego w trakcie generate(). Żyje do końca procesu,
+     * więc nie potrzebuje blokady, na której wątek główny mógłby utknąć razem z silnikiem.
+     */
+    @Volatile
     private var handle = 0L
     private var loadedConfig = ""
     private var currentBackendName = ""
 
     @Volatile
     private var cancelRequested = false
+
+    /** Ostatnie zgłoszenie silnika, do logu. */
+    @Volatile
+    private var lastReport = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -62,6 +77,8 @@ class EngineService : Service() {
         Os.setenv("GGML_OPENCL_CACHE_DIR", cacheDir.path, true)
         Os.setenv("HOME", cacheDir.path, true)
         val log = logFile(this).apply { parentFile?.mkdirs() }
+        // Po zawieszeniu użytkownik zwykle próbuje ponownie; log tamtej próby musi to przetrwać.
+        for (i in KEPT_LOGS downTo 1) oldLog(this, i - 1).renameTo(oldLog(this, i))
         NativeEngine.redirectLogs(log.path.encodeToByteArray())
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AceStep:generate")
@@ -70,8 +87,12 @@ class EngineService : Service() {
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            if (busy) cancel() else stopSelf()
+            return START_NOT_STICKY
+        }
         ServiceCompat.startForeground(
-            this, Notifications.ENGINE_ID, notification("Przygotowanie…", 0, 0),
+            this, Notifications.ENGINE_ID, notification(tracker?.snapshot(SystemClock.elapsedRealtime())),
             if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
         return START_NOT_STICKY
@@ -86,13 +107,11 @@ class EngineService : Service() {
         when (msg.what) {
             Msg.REGISTER -> {
                 client = msg.replyTo
-                lastProgress?.let { send(Msg.PROGRESS, it) }
+                send(Msg.HELLO)
+                if (busy) sendProgress()
             }
             Msg.START -> if (!busy) start(GenerationRequest.from(msg.data))
-            Msg.CANCEL -> {
-                cancelRequested = true
-                synchronized(handleLock) { if (handle != 0L) NativeEngine.cancel(handle) }
-            }
+            Msg.CANCEL -> cancel()
             else -> return false
         }
         return true
@@ -101,18 +120,68 @@ class EngineService : Service() {
     private fun start(request: GenerationRequest) {
         busy = true
         cancelRequested = false
-        report("load", 0, 0)
+        lastReport = "start"
+        lastReportAt = SystemClock.elapsedRealtime()
+        // CPU i GPU liczą jeden krok długiego utworu nawet kilka minut; NPU najwyżej kilkanaście sekund.
+        stallLimitMs = if (request.backend == Backend.NPU) NPU_STALL_MS else SLOW_STALL_MS
+        val t = ProgressTracker(request.plan(warm = handle != 0L), loadTimings(), lastReportAt)
+        tracker = t
+        logLine("start: ${request.config}, ${request.durationSeconds} s, kroki ${request.steps}, ${request.expand ?: "utwór"}")
+        tick.run()
         wakeLock.acquire(WAKE_LOCK_MS)
         worker.execute {
             val outcome = runCatching { generate(request) }
-            main.post { finish(outcome) }
+            main.post { finish(outcome, t) }
         }
     }
 
+    /** Co sekundę: odlicza czas do końca i pilnuje, czy silnik w ogóle się odzywa. */
+    private val tick: Runnable = object : Runnable {
+        override fun run() {
+            if (!busy) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastReportAt > stallLimitMs) {
+                val stage = tracker?.snapshot(now)?.current?.stage?.label
+                return die(Msg.FAILED, "Silnik przestał odpowiadać (etap: $stage) i został zatrzymany. Spróbuj ponownie.")
+            }
+            sendProgress()
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    /** Silnik sprawdza flagę tylko między krokami. Gdy utknie, zostaje zabicie procesu. */
+    private fun cancel() {
+        if (!busy || cancelRequested) return
+        cancelRequested = true
+        logLine("przerwanie, ostatnio: $lastReport")
+        if (handle != 0L) NativeEngine.cancel(handle)
+        main.postDelayed(graceOver, CANCEL_GRACE_MS)
+    }
+
+    private val graceOver = Runnable { if (busy) die(Msg.CANCELLED, null) }
+
+    /** Kończy proces. Jądro zwalnia wtedy sesję NPU i całą pamięć, także gdy silnik wisi. */
+    private fun die(what: Int, error: String?) {
+        logLine("wymuszone zatrzymanie, ostatnio: $lastReport")
+        send(what, Bundle().apply {
+            putString("error", error)
+            putBoolean(Msg.KILLED, true)
+        })
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        Process.killProcess(Process.myPid())
+    }
+
     /** Wynik: [Song], [Composition] albo null po anulowaniu. */
-    private fun finish(outcome: Result<Any?>) {
+    private fun finish(outcome: Result<Any?>, tracker: ProgressTracker) {
         busy = false
-        lastProgress = null
+        main.removeCallbacks(tick)
+        main.removeCallbacks(graceOver)
+        if (outcome.getOrNull() != null) {
+            tracker.finish(SystemClock.elapsedRealtime())
+            saveTimings()
+        }
+        logLine("koniec: " + outcome.fold({ if (it == null) "przerwano" else "gotowe" }, { "błąd: ${it.message}" }))
+        this.tracker = null
         if (wakeLock.isHeld) wakeLock.release()
         outcome.fold(
             onSuccess = { result ->
@@ -122,7 +191,7 @@ class EngineService : Service() {
                         notifyDone(result)
                     }
                     is Composition -> send(Msg.COMPOSED, result.toBundle())
-                    else -> send(Msg.CANCELLED, Bundle())
+                    else -> send(Msg.CANCELLED)
                 }
             },
             onFailure = { e ->
@@ -140,12 +209,10 @@ class EngineService : Service() {
             return if (r.expand != null) compose(r, r.expand) else generate(r, monitor)
         } finally {
             val ram = monitor.stop()
-            runCatching {
-                logFile(this).appendText(
-                    "[app] RAM telefonu: start ${ram.startBytes shr 20} MB, szczyt ${ram.peakBytes shr 20} MB " +
-                        "z ${ram.totalBytes shr 20} MB (przyrost ${ram.growthBytes shr 20} MB)\n",
-                )
-            }
+            logLine(
+                "RAM telefonu: start ${ram.startBytes shr 20} MB, szczyt ${ram.peakBytes shr 20} MB " +
+                    "z ${ram.totalBytes shr 20} MB (przyrost ${ram.growthBytes shr 20} MB)",
+            )
         }
     }
 
@@ -156,9 +223,16 @@ class EngineService : Service() {
             private set
         private val thread = Thread({
             try {
+                var n = 0
                 while (true) {
                     Thread.sleep(500)
-                    peak = peak.with(Ram.read(this@EngineService))
+                    val now = Ram.read(this@EngineService)
+                    peak = peak.with(now)
+                    // Ślad na wypadek zawieszenia: gdzie, przy jakiej pamięci i temperaturze.
+                    if (++n % 20 == 0) {
+                        val heat = getSystemService(PowerManager::class.java).currentThermalStatus
+                        logLine("$lastReport, wolny RAM ${(now.totalBytes - now.usedBytes) shr 20} MB, stan cieplny $heat", sync = true)
+                    }
                 }
             } catch (_: InterruptedException) {
                 // Koniec pomiaru.
@@ -171,9 +245,14 @@ class EngineService : Service() {
         }
     }
 
-    private fun listener(rename: (String) -> String = { it }) = object : NativeEngine.Listener {
+    private val listener = object : NativeEngine.Listener {
         override fun onProgress(stage: String, step: Int, total: Int) {
-            main.post { if (busy) report(rename(stage), step, total) }
+            val now = SystemClock.elapsedRealtime()
+            lastReport = "$stage $step/$total"
+            main.post {
+                lastReportAt = now
+                tracker?.onReport(stage, step, total, now)
+            }
         }
     }
 
@@ -186,7 +265,7 @@ class EngineService : Service() {
             r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
             r.durationSeconds.toFloat(), r.bpm, r.seed,
             r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK,
-            target == Expand.SONG, listener { "compose" },
+            target == Expand.SONG, listener,
         )?.map { it.decodeToString() } ?: return null
         val (bpm, timesignature) = fields[4].split('|')
         return Composition(target, unquote(fields[0]), unquote(fields[1]), fields[2], fields[3], bpm.toInt(), timesignature)
@@ -205,6 +284,8 @@ class EngineService : Service() {
         if (cancelRequested) return null
 
         val songs = SongStore(this)
+        // Zostają po zabitym procesie.
+        songs.dir.listFiles { f -> f.extension == "part" }?.forEach { it.delete() }
         val id = songs.newId()
         val partial = File(songs.dir, "$id.part")
         try {
@@ -214,7 +295,7 @@ class EngineService : Service() {
                 r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
                 r.audioCodes.toIntArray(), r.durationSeconds.toFloat(), r.bpm, r.seed, r.steps,
                 r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK, r.sampling.cfgScale.toFloat(),
-                partial.path.encodeToByteArray(), listener(),
+                partial.path.encodeToByteArray(), listener,
             )?.map { it.decodeToString() } ?: return null
 
             val numbers = fields[4].split('|')
@@ -250,11 +331,11 @@ class EngineService : Service() {
     }
 
     private fun prepareEngine(r: GenerationRequest): Long {
-        val config = "${r.backend}/${r.composer}/${r.synth}/${r.keepLoaded}"
-        if (handle != 0L && config == loadedConfig) return handle
-        synchronized(handleLock) {
-            if (handle != 0L) NativeEngine.destroy(handle)
-            handle = 0L
+        val config = r.config
+        if (handle != 0L) {
+            // Zniszczenie silnika i utworzenie drugiego w tym samym procesie to ryzyko; klient startuje nowy proces.
+            check(config == loadedConfig) { "Silnik ma już wczytane inne modele. Spróbuj ponownie." }
+            return handle
         }
         if (r.keepLoaded) Os.setenv("ACESTEP_KEEP_STAGES", "1", true) else Os.unsetenv("ACESTEP_KEEP_STAGES")
 
@@ -269,7 +350,7 @@ class EngineService : Service() {
             r.backend.id.encodeToByteArray(),
             CPU_THREADS,
         )
-        synchronized(handleLock) { handle = created }
+        handle = created
         loadedConfig = config
         currentBackendName = NativeEngine.backendName(created).decodeToString()
         return created
@@ -285,18 +366,14 @@ class EngineService : Service() {
         }
     }
 
-    private fun report(stage: String, step: Int, total: Int) {
-        val data = Bundle().apply {
-            putString("stage", stage)
-            putInt("step", step)
-            putInt("total", total)
-        }
-        lastProgress = data
-        send(Msg.PROGRESS, data)
-        notify(Notifications.ENGINE_ID, notification(stageLabel(stage), step, total))
+    private fun sendProgress() {
+        val progress = tracker?.snapshot(SystemClock.elapsedRealtime()) ?: return
+        send(Msg.PROGRESS, progress.toBundle())
+        notify(Notifications.ENGINE_ID, notification(progress))
     }
 
-    private fun send(what: Int, data: Bundle) {
+    private fun send(what: Int, data: Bundle = Bundle()) {
+        data.putInt(Msg.PID, Process.myPid())
         try {
             client?.send(Message.obtain(null, what).apply { this.data = data })
         } catch (_: RemoteException) {
@@ -304,19 +381,49 @@ class EngineService : Service() {
         }
     }
 
+    private fun logLine(text: String, sync: Boolean = false) {
+        runCatching {
+            FileOutputStream(logFile(this), true).use { out ->
+                val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                out.write("[app] $time $text\n".encodeToByteArray())
+                // Bez tego ostatnie pół minuty logu ginie przy resecie telefonu.
+                if (sync) out.fd.sync()
+            }
+        }
+    }
+
+    private fun timingsFile() = File(filesDir, "timings.json")
+    private var timings = Timings()
+    private fun loadTimings(): Timings {
+        timings = runCatching {
+            val json = JSONObject(timingsFile().readText())
+            Timings(json.keys().asSequence().associateWith(json::getDouble))
+        }.getOrElse { Timings() }
+        return timings
+    }
+    private fun saveTimings() {
+        runCatching { timingsFile().writeText(JSONObject(timings.all()).toString()) }
+    }
+
     private fun openApp() = PendingIntent.getActivity(
         this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun notification(text: String, step: Int, total: Int): Notification =
+    private fun notification(p: JobProgress?): Notification =
         NotificationCompat.Builder(this, Notifications.WORK)
             .setSmallIcon(R.drawable.ic_note)
-            .setContentTitle("Generowanie muzyki")
-            .setContentText(text)
-            .setProgress(total, step, total <= 0)
+            .setContentTitle(if (cancelRequested) "Przerywanie…" else "Generowanie muzyki")
+            .setContentText(p?.let { "${it.current.stage.label}, zostało ${formatDuration(it.remainingMs)}" } ?: "Przygotowanie…")
+            .setProgress(100, ((p?.fraction ?: 0f) * 100).toInt(), p == null)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openApp())
+            .addAction(
+                0, "Przerwij",
+                PendingIntent.getService(
+                    this, 1, Intent(this, EngineService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
             .build()
 
     private fun notifyDone(song: Song) = notify(
@@ -340,17 +447,25 @@ class EngineService : Service() {
 
     companion object {
         private const val CPU_THREADS = 6
-        private const val WAKE_LOCK_MS = 60 * 60 * 1000L
+        private const val WAKE_LOCK_MS = 3 * 60 * 60 * 1000L
+        private const val CANCEL_GRACE_MS = 3000L
+        // Dłużej niż limit w ggml-hexagon (60 s), bo on zostawia w logu dokładniejszy opis.
+        private const val NPU_STALL_MS = 120_000L
+        private const val SLOW_STALL_MS = 20 * 60_000L
+        private const val ACTION_CANCEL = "pl.malcerz.acestep.CANCEL"
+        private const val KEPT_LOGS = 3
 
-        fun logFile(context: android.content.Context) = File(context.filesDir, "logs/engine.log")
+        fun logFile(context: Context) = oldLog(context, 0)
+        private fun oldLog(context: Context, age: Int) =
+            File(context.filesDir, if (age == 0) "logs/engine.log" else "logs/engine-$age.log")
 
-        fun stageLabel(stage: String) = when (stage) {
-            "load" -> "Uruchamianie silnika"
-            "lm" -> "Kompozycja"
-            "compose" -> "Kompozytor pisze"
-            "dit" -> "Synteza brzmienia"
-            "vae" -> "Renderowanie dźwięku"
-            else -> "Przetwarzanie"
+        /** Bieżący log i kilka poprzednich, od najstarszego. */
+        fun logHistory(context: Context): String = (KEPT_LOGS downTo 0).map { oldLog(context, it) }.filter { it.exists() }
+            .joinToString("\n") { "===== ${it.name}, ${Date(it.lastModified())} =====\n" + it.readText() }
+
+        fun formatDuration(ms: Long): String {
+            val s = (ms + 500) / 1000
+            return "%d:%02d".format(s / 60, s % 60)
         }
     }
 }

@@ -108,7 +108,7 @@ JNI_FN(jbyteArray, backendName)(JNIEnv * env, jobject, jlong handle) {
 
 JNI_FN(void, cancel)(JNIEnv *, jobject, jlong handle) { engine(handle)->cancel(); }
 
-JNI_FN(void, destroy)(JNIEnv *, jobject, jlong handle) { delete engine(handle); }
+// Silnika nie niszczymy: żyje do końca procesu, a pamięć i sesję NPU zwalnia wtedy jądro.
 
 // Sam tekst, bez dźwięku. from_query: z krótkiego opisu powstaje cała piosenka; inaczej LM rozszerza opis i tekst.
 // Zwraca [opis, tekst, tonacja, język, "bpm|metrum"] albo null po anulowaniu.

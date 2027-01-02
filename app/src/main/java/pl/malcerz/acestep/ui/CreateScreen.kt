@@ -1,6 +1,5 @@
 package pl.malcerz.acestep.ui
 
-import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -40,9 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,13 +49,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
 import pl.malcerz.acestep.MainViewModel
 import pl.malcerz.acestep.data.ModelStore
 import pl.malcerz.acestep.data.formatBytes
 import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
 import pl.malcerz.acestep.engine.Expand
+import pl.malcerz.acestep.engine.StageProgress
 import kotlin.math.roundToInt
 
 private val languages = listOf(
@@ -233,45 +230,66 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
 
 @Composable
 private fun ProgressCard(state: EngineState.Running, vm: MainViewModel) {
-    val startedAt by vm.startedAt.collectAsStateWithLifecycle()
-    var elapsed by remember { mutableIntStateOf(0) }
-    var cancelling by remember { mutableStateOf(false) }
-    LaunchedEffect(startedAt) {
-        while (true) {
-            if (startedAt > 0) elapsed = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
-            delay(500)
-        }
-    }
+    val progress = state.progress
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row {
                 Text(
-                    if (cancelling) "Anulowanie po bieżącym kroku" else EngineService.stageLabel(state.stage),
+                    when {
+                        state.cancelling -> "Przerywanie…"
+                        progress == null -> "Uruchamianie silnika"
+                        else -> "Zostało ${EngineService.formatDuration(progress.remainingMs)}"
+                    },
                     Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                 )
-                Text(formatTime(elapsed), style = MaterialTheme.typography.titleMedium)
+                if (progress != null) {
+                    Text("${(progress.fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+                }
             }
-            if (state.total > 1) {
-                LinearProgressIndicator(
-                    progress = { (state.step.toFloat() / state.total).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else {
+            if (progress == null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator({ progress.fraction }, Modifier.fillMaxWidth())
+                Text(
+                    "Minęło ${EngineService.formatDuration(progress.elapsedMs)}, razem około " +
+                        EngineService.formatDuration(progress.elapsedMs + progress.remainingMs),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                progress.stages.forEach { StageRow(it) }
             }
             val ram by vm.ram.collectAsStateWithLifecycle()
             val peak by vm.ramPeak.collectAsStateWithLifecycle()
             Text(
                 "RAM: ${formatBytes(ram.usedBytes)} z ${formatBytes(ram.totalBytes)}" +
                     (peak?.let { ", szczyt ${formatBytes(it.peakBytes)}" } ?: ""),
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
-                onClick = { cancelling = true; vm.cancel() },
-                enabled = !cancelling,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Anuluj") }
+            OutlinedButton(onClick = vm::cancel, enabled = !state.cancelling, modifier = Modifier.fillMaxWidth()) {
+                Text(if (state.cancelling) "Przerywanie, najwyżej 5 s" else "Przerwij")
+            }
         }
+    }
+}
+
+@Composable
+private fun StageRow(p: StageProgress) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Row {
+            Text(
+                p.stage.label, Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium, color = if (p.active) MaterialTheme.colorScheme.onSurface else muted,
+            )
+            Text(
+                when {
+                    p.done -> "gotowe, ${EngineService.formatDuration(p.elapsedMs)}"
+                    p.active -> "zostało ${EngineService.formatDuration(p.remainingMs)}"
+                    else -> "około ${EngineService.formatDuration(p.remainingMs)}"
+                },
+                style = MaterialTheme.typography.bodyMedium, color = if (p.active) MaterialTheme.colorScheme.onSurface else muted,
+            )
+        }
+        if (p.active) LinearProgressIndicator({ p.fraction }, Modifier.fillMaxWidth().padding(top = 4.dp))
     }
 }
 

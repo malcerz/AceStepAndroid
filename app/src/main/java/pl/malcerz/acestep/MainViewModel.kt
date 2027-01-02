@@ -5,7 +5,6 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
-import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -37,6 +36,7 @@ import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
 import pl.malcerz.acestep.engine.Expand
 import pl.malcerz.acestep.engine.GenerationRequest
+import java.io.File
 import java.io.IOException
 
 data class Form(
@@ -122,10 +122,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message
 
-    /** elapsedRealtime startu bieżącego zadania, do licznika czasu. */
-    private val _startedAt = MutableStateFlow(0L)
-    val startedAt: StateFlow<Long> = _startedAt
-
     /** Formularz sprzed ostatniego rozszerzenia albo wczytania pliku. */
     private val _undo = MutableStateFlow<Form?>(null)
     val undoForm: StateFlow<Form?> = _undo
@@ -147,7 +143,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             engine.collect { state ->
                 val running = state is EngineState.Running
                 if (running && !wasRunning) {
-                    _startedAt.value = SystemClock.elapsedRealtime()
                     _ramPeak.value = RamPeak.from(Ram.read(app))
                 }
                 wasRunning = running
@@ -242,6 +237,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
         if (models.missing(s.composer, s.synth).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
         stopPlayback()
+        val keepLoaded = s.keepLoaded && fitsInMemory(s)
         client.generate(
             GenerationRequest(
                 caption = if (expand == null) f.caption else f.caption.trim(),
@@ -264,10 +260,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 backend = s.backend,
                 composer = s.composer,
                 synth = s.synth,
-                keepLoaded = s.keepLoaded,
+                keepLoaded = keepLoaded,
                 expand = expand,
             ),
         )
+    }
+
+    /** Komplet modeli w RAM-ie nie może wypchnąć z niego systemu, bo telefon przestaje wtedy reagować. */
+    private fun fitsInMemory(s: Settings): Boolean {
+        if (client.enginePid != 0) return true
+        val needed = ModelStore.required(s.composer, s.synth).sumOf { it.bytes } + MEMORY_MARGIN
+        val free = Ram.read(getApplication()).let { it.totalBytes - it.usedBytes }
+        if (needed <= free) return true
+        show("Za mało wolnego RAM-u na wszystkie modele naraz. Tym razem wczytam je po kolei.")
+        return false
     }
 
     private fun apply(c: Composition) = replaceForm { f ->
@@ -450,9 +456,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fill(f, song.toPreset().copy(audioCodes = emptyList())).let { it.copy(language = it.language.ifBlank { f.language }) }
     }
 
-    fun logFile() = EngineService.logFile(getApplication())
+    /** Jeden plik do wysłania, z logami kilku ostatnich uruchomień. */
+    fun logToShare() = File(getApplication<Application>().filesDir, "logs/acestep-log.txt").apply {
+        parentFile?.mkdirs()
+        writeText("AceStepAndroid $version, ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}\n" + EngineService.logHistory(getApplication()))
+    }
     suspend fun readLog(): String = withContext(Dispatchers.IO) {
-        logFile().takeIf { it.exists() }?.readText()?.takeLast(LOG_CHARS).orEmpty()
+        EngineService.logHistory(getApplication()).takeLast(LOG_CHARS)
     }
 
     fun show(text: String) { _message.value = text }
@@ -468,6 +478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val MIN_DURATION = 10
         const val MAX_DURATION = 240
         private const val JSON_LIMIT = 2_000_000
-        private const val LOG_CHARS = 40_000
+        private const val LOG_CHARS = 60_000
+        private const val MEMORY_MARGIN = 2_500_000_000L
     }
 }
