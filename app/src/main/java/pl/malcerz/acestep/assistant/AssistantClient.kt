@@ -82,7 +82,7 @@ class AssistantClient(private val context: Context) {
         val pid = msg.data.getInt(AssistantMsg.PID)
         // Spóźnione wiadomości z poprzedniego wiązania nie mogą zmienić stanu nowego
         // zlecenia ani nadpisać PID nowego procesu; rozstrzyga numer wiązania.
-        if (current != null && msg.data.getLong(AssistantMsg.TOKEN) == current.generation) {
+        if (current != null && msg.data.getLong(AssistantMsg.BINDING) == current.generation) {
             if (msg.what == AssistantMsg.HELLO) {
                 if (current.pid == 0 && pid > 0) current.pid = pid
             } else if (pid == current.pid) {
@@ -396,7 +396,7 @@ class AssistantClient(private val context: Context) {
         try {
             service?.send(Message.obtain(null, what).apply {
                 replyTo = replies
-                this.data = data.apply { putLong(AssistantMsg.TOKEN, process?.generation ?: 0L) }
+                this.data = data.apply { putLong(AssistantMsg.BINDING, process?.generation ?: 0L) }
             })
         } catch (_: RemoteException) {
             service = null

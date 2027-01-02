@@ -47,7 +47,7 @@ class AssistantService : Service() {
     // Tylko wątek główny.
     private var client: Messenger? = null
 
-    /** Numer wiązania z REGISTER; odsyłany w każdej odpowiedzi, patrz [AssistantMsg.TOKEN]. */
+    /** Numer wiązania z REGISTER; odsyłany w każdej odpowiedzi, patrz [AssistantMsg.BINDING]. */
     private var clientToken = 0L
     private var busy = false
     private var loading = false
@@ -117,7 +117,7 @@ class AssistantService : Service() {
         when (msg.what) {
             AssistantMsg.REGISTER -> {
                 client = msg.replyTo
-                clientToken = msg.data.getLong(AssistantMsg.TOKEN)
+                clientToken = msg.data.getLong(AssistantMsg.BINDING)
                 send(AssistantMsg.HELLO)
                 // Podpięcie do pracy z poprzedniego uruchomienia UI: odtwarzamy stan.
                 when {
@@ -135,15 +135,15 @@ class AssistantService : Service() {
             }
             // Polecenia przyjmujemy tylko z bieżącego wiązania; spóźnione z poprzedniego
             // nie mogą ruszyć ani przerwać cudzej pracy. REGISTER zawsze idzie przed nimi.
-            AssistantMsg.LOAD -> if (msg.data.getLong(AssistantMsg.TOKEN) == clientToken) {
+            AssistantMsg.LOAD -> if (msg.data.getLong(AssistantMsg.BINDING) == clientToken) {
                 load(AssistantLoadRequest.from(msg.data))
             }
-            AssistantMsg.GENERATE -> if (msg.data.getLong(AssistantMsg.TOKEN) == clientToken) {
+            AssistantMsg.GENERATE -> if (msg.data.getLong(AssistantMsg.BINDING) == clientToken) {
                 generate(AssistantGenerateRequest.from(msg.data))
             }
-            AssistantMsg.CANCEL -> if (msg.data.getLong(AssistantMsg.TOKEN) == clientToken) cancel()
-            AssistantMsg.RELEASE -> if (msg.data.getLong(AssistantMsg.TOKEN) == clientToken) release()
-            AssistantMsg.STATS -> if (msg.data.getLong(AssistantMsg.TOKEN) == clientToken) stats()
+            AssistantMsg.CANCEL -> if (msg.data.getLong(AssistantMsg.BINDING) == clientToken) cancel()
+            AssistantMsg.RELEASE -> if (msg.data.getLong(AssistantMsg.BINDING) == clientToken) release()
+            AssistantMsg.STATS -> if (msg.data.getLong(AssistantMsg.BINDING) == clientToken) stats()
             else -> return false
         }
         return true
@@ -424,7 +424,7 @@ class AssistantService : Service() {
 
     private fun send(what: Int, data: Bundle = Bundle()) {
         data.putInt(AssistantMsg.PID, Process.myPid())
-        data.putLong(AssistantMsg.TOKEN, clientToken)
+        data.putLong(AssistantMsg.BINDING, clientToken)
         try {
             client?.send(Message.obtain(null, what).apply { this.data = data })
         } catch (_: RemoteException) {

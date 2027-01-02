@@ -31,7 +31,7 @@ object AssistantMsg {
      * wysyła go w REGISTER, usługa odsyła w każdej odpowiedzi, a spóźnione wiadomości
      * z poprzedniego wiązania klient ignoruje.
      */
-    const val TOKEN = "token"
+    const val BINDING = "token"
 
     /** Klucze Bundle odpowiedzi. */
     const val MODEL_ID = "modelId"
