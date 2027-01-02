@@ -49,10 +49,22 @@ class EngineService : Service() {
 
     // Tylko wątek główny.
     private var client: Messenger? = null
+
+    /** Numer wiązania z REGISTER; odsyłany w każdej odpowiedzi, patrz [Msg.TOKEN]. */
+    private var clientToken = 0L
     private var busy = false
     private var tracker: ProgressTracker? = null
     private var lastReportAt = 0L
     private var stallLimitMs = 0L
+
+    /** Zgłoszenie postępu czekające na oddanie wątkowi głównemu; [at] to czas zgłoszenia, nie oddania. */
+    private class Report(val stage: String, val step: Int, val total: Int, val at: Long)
+
+    // Listener woła wątek silnika, oddawanie robi wątek główny; wspólne pola chroni ta blokada.
+    private val progressLock = Any()
+    private var pendingReport: Report? = null
+    private var progressScheduled = false
+    private var lastProgressDeliveryAt = 0L
 
     /**
      * Uchwyt jest używany przez cancel() z wątku głównego w trakcie generate(). Żyje do końca procesu,
@@ -107,11 +119,14 @@ class EngineService : Service() {
         when (msg.what) {
             Msg.REGISTER -> {
                 client = msg.replyTo
+                clientToken = msg.data.getLong(Msg.TOKEN)
                 send(Msg.HELLO)
                 if (busy) sendProgress()
             }
-            Msg.START -> if (!busy) start(GenerationRequest.from(msg.data))
-            Msg.CANCEL -> cancel()
+            // START i CANCEL przyjmujemy tylko z bieżącego wiązania; spóźnione z poprzedniego
+            // nie mogą ruszyć ani przerwać cudzego zlecenia. REGISTER zawsze idzie przed nimi.
+            Msg.START -> if (!busy && msg.data.getLong(Msg.TOKEN) == clientToken) start(GenerationRequest.from(msg.data))
+            Msg.CANCEL -> if (msg.data.getLong(Msg.TOKEN) == clientToken) cancel()
             else -> return false
         }
         return true
@@ -126,6 +141,13 @@ class EngineService : Service() {
         stallLimitMs = if (request.backend == Backend.NPU) NPU_STALL_MS else SLOW_STALL_MS
         val t = ProgressTracker(request.plan(warm = handle != 0L), loadTimings(), lastReportAt)
         tracker = t
+        // Żadne zgłoszenie poprzedniego zlecenia nie może trafić do nowego trackera.
+        main.removeCallbacks(progressDelivery)
+        synchronized(progressLock) {
+            pendingReport = null
+            progressScheduled = false
+            lastProgressDeliveryAt = 0L
+        }
         logLine("start: ${request.config}, ${request.durationSeconds} s, kroki ${request.steps}, ${request.expand ?: "utwór"}")
         tick.run()
         wakeLock.acquire(WAKE_LOCK_MS)
@@ -171,8 +193,14 @@ class EngineService : Service() {
         Process.killProcess(Process.myPid())
     }
 
-    /** Wynik: [Song], [Composition] albo null po anulowaniu. */
+    /**
+     * Wynik: [Song], [Composition] albo null po anulowaniu. Null bez anulowania to pusty wynik
+     * silnika i idzie do UI jako błąd, nie jako ciche przerwanie.
+     */
     private fun finish(outcome: Result<Any?>, tracker: ProgressTracker) {
+        // Ostatnie zgłoszenie postępu ma trafić do trackera przed jego zamknięciem.
+        main.removeCallbacks(progressDelivery)
+        deliverPendingProgress()
         busy = false
         main.removeCallbacks(tick)
         main.removeCallbacks(graceOver)
@@ -180,7 +208,12 @@ class EngineService : Service() {
             tracker.finish(SystemClock.elapsedRealtime())
             saveTimings()
         }
-        logLine("koniec: " + outcome.fold({ if (it == null) "przerwano" else "gotowe" }, { "błąd: ${it.message}" }))
+        logLine(
+            "koniec: " + outcome.fold(
+                { if (it == null) (if (cancelRequested) "przerwano" else "pusty wynik") else "gotowe" },
+                { "błąd: ${it.message}" },
+            ),
+        )
         this.tracker = null
         if (wakeLock.isHeld) wakeLock.release()
         outcome.fold(
@@ -191,7 +224,8 @@ class EngineService : Service() {
                         notifyDone(result)
                     }
                     is Composition -> send(Msg.COMPOSED, result.toBundle())
-                    else -> send(Msg.CANCELLED)
+                    else -> if (cancelRequested) send(Msg.CANCELLED)
+                    else send(Msg.FAILED, Bundle().apply { putString("error", EMPTY_RESULT) })
                 }
             },
             onFailure = { e ->
@@ -245,29 +279,67 @@ class EngineService : Service() {
         }
     }
 
+    /**
+     * Silnik zgłasza postęp co token, a wątek główny dostaje go najwyżej co [PROGRESS_THROTTLE_MS]:
+     * zgłoszenia po drodze zastępuje najnowsze, a ostatnie zawsze jest oddane (odroczone oddanie
+     * albo [finish]), więc koniec etapu nie ginie. Czas zgłoszenia zostaje oryginalny, bo na nim
+     * stoją szacunki i wykrywanie zawieszenia.
+     */
     private val listener = object : NativeEngine.Listener {
         override fun onProgress(stage: String, step: Int, total: Int) {
             val now = SystemClock.elapsedRealtime()
             lastReport = "$stage $step/$total"
-            main.post {
-                lastReportAt = now
-                tracker?.onReport(stage, step, total, now)
+            val delay = synchronized(progressLock) {
+                pendingReport = Report(stage, step, total, now)
+                if (progressScheduled) {
+                    -1L
+                } else {
+                    progressScheduled = true
+                    (lastProgressDeliveryAt + PROGRESS_THROTTLE_MS - now).coerceAtLeast(0L)
+                }
             }
+            if (delay >= 0) main.postDelayed(progressDelivery, delay)
         }
+    }
+
+    private val progressDelivery = Runnable { deliverPendingProgress() }
+
+    /** Tylko wątek główny. */
+    private fun deliverPendingProgress() {
+        val report = synchronized(progressLock) {
+            progressScheduled = false
+            lastProgressDeliveryAt = SystemClock.elapsedRealtime()
+            pendingReport.also { pendingReport = null }
+        } ?: return
+        lastReportAt = report.at
+        tracker?.onReport(report.stage, report.step, report.total, report.at)
+    }
+
+    /**
+     * Natywny null albo niekompletny wynik: po anulowaniu to zwykłe przerwanie, bez niego błąd
+     * dla UI. Sama flaga rozstrzyga, bo silnik nie mówi, dlaczego nic nie zwrócił.
+     */
+    private fun emptyResult(): Nothing? {
+        if (cancelRequested) return null
+        throw IllegalStateException(EMPTY_RESULT)
     }
 
     private fun compose(r: GenerationRequest, target: Expand): Composition? {
         val engine = prepareEngine(r)
         if (cancelRequested) return null
-        val fields = NativeEngine.compose(
+        val raw = NativeEngine.compose(
             engine,
             r.caption.encodeToByteArray(), r.lyrics.encodeToByteArray(),
             r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
             r.durationSeconds.toFloat(), r.bpm, r.seed,
             r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK,
             target == Expand.SONG, listener,
-        )?.map { it.decodeToString() } ?: return null
-        val (bpm, timesignature) = fields[4].split('|')
+        ) ?: return emptyResult()
+        if (raw.size < 5) return emptyResult()
+        val fields = raw.map { it.decodeToString() }
+        val numbers = fields[4].split('|')
+        if (numbers.size < 2) return emptyResult()
+        val (bpm, timesignature) = numbers
         return Composition(target, unquote(fields[0]), unquote(fields[1]), fields[2], fields[3], bpm.toInt(), timesignature)
     }
 
@@ -289,16 +361,19 @@ class EngineService : Service() {
         val id = songs.newId()
         val partial = File(songs.dir, "$id.part")
         try {
-            val fields = NativeEngine.generate(
+            val raw = NativeEngine.generate(
                 engine,
                 r.caption.encodeToByteArray(), r.lyrics.encodeToByteArray(),
                 r.language.encodeToByteArray(), r.keyscale.encodeToByteArray(), r.timesignature.encodeToByteArray(),
                 r.audioCodes.toIntArray(), r.durationSeconds.toFloat(), r.bpm, r.seed, r.steps,
                 r.sampling.temperature.toFloat(), r.sampling.topP.toFloat(), r.sampling.topK, r.sampling.cfgScale.toFloat(),
                 partial.path.encodeToByteArray(), listener,
-            )?.map { it.decodeToString() } ?: return null
+            ) ?: return emptyResult()
+            if (raw.size < 6) return emptyResult()
+            val fields = raw.map { it.decodeToString() }
 
             val numbers = fields[4].split('|')
+            if (numbers.size < 4) return emptyResult()
             val song = Song(
                 id = id,
                 title = Song.titleFrom(r.caption),
@@ -350,6 +425,7 @@ class EngineService : Service() {
             r.backend.id.encodeToByteArray(),
             CPU_THREADS,
         )
+        check(created != 0L) { "Silnik nie uruchomił się. Przyczyna jest w logu." }
         handle = created
         loadedConfig = config
         currentBackendName = NativeEngine.backendName(created).decodeToString()
@@ -374,6 +450,7 @@ class EngineService : Service() {
 
     private fun send(what: Int, data: Bundle = Bundle()) {
         data.putInt(Msg.PID, Process.myPid())
+        data.putLong(Msg.TOKEN, clientToken)
         try {
             client?.send(Message.obtain(null, what).apply { this.data = data })
         } catch (_: RemoteException) {
@@ -454,6 +531,9 @@ class EngineService : Service() {
         private const val SLOW_STALL_MS = 20 * 60_000L
         private const val ACTION_CANCEL = "pl.malcerz.acestep.CANCEL"
         private const val KEPT_LOGS = 3
+        private const val PROGRESS_THROTTLE_MS = 250L
+        private const val EMPTY_RESULT =
+            "Silnik zakończył pracę bez wyniku i bez błędu. Szczegóły są w logu (karta Modele). Spróbuj ponownie."
 
         fun logFile(context: Context) = oldLog(context, 0)
         private fun oldLog(context: Context, age: Int) =

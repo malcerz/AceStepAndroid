@@ -143,6 +143,13 @@ object Msg {
     /** Każda wiadomość od silnika niesie PID jego procesu. */
     const val PID = "pid"
     const val KILLED = "killed"
+
+    /**
+     * Numer bieżącego wiązania UI z usługą: klient wysyła go w REGISTER, usługa odsyła w każdej
+     * odpowiedzi. Spóźniona wiadomość z poprzedniego wiązania (np. HELLO starego procesu) ma inny
+     * numer i klient ją ignoruje, zamiast nadpisać nią PID nowego procesu.
+     */
+    const val TOKEN = "token"
 }
 
 fun JobProgress.toBundle() = Bundle().apply {

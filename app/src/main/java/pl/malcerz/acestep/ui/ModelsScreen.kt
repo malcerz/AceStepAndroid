@@ -56,6 +56,7 @@ import pl.malcerz.acestep.engine.EngineState
 @Composable
 fun ModelsScreen(vm: MainViewModel) {
     val ready by vm.readyModels.collectAsStateWithLifecycle()
+    val present by vm.presentModels.collectAsStateWithLifecycle()
     val download by vm.download.collectAsStateWithLifecycle()
     val legacy by vm.legacyModels.collectAsStateWithLifecycle()
     val access by vm.storageAccess.collectAsStateWithLifecycle()
@@ -65,6 +66,9 @@ fun ModelsScreen(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     var log by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<ModelStore.Spec?>(null) }
+    var confirmSoc by remember { mutableStateOf(false) }
+    // Pobranie kilku GB na telefon bez Hexagona v81 ma być świadomą decyzją, nie pomyłką.
+    val requestDownload = { if (vm.npuSupported) vm.startDownload() else confirmSoc = true }
     val idle = engine !is EngineState.Running && download !is DownloadState.Running
 
     LifecycleResumeEffect(Unit) {
@@ -102,18 +106,25 @@ fun ModelsScreen(vm: MainViewModel) {
         Text("Pliki", style = MaterialTheme.typography.titleLarge)
         val required = ModelStore.required(settings.composer, settings.synth)
         Column {
-            ModelStore.ALL.filter { it in required || it.fileName in ready }.forEach { spec ->
-                val present = spec.fileName in ready
+            ModelStore.ALL.filter { it in required || it.fileName in ready || it.fileName in present }.forEach { spec ->
+                val isReady = spec.fileName in ready
+                val unverified = spec.fileName in present
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                         Text(spec.label, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            formatBytes(spec.bytes) + if (spec in required) "" else ", nieużywany",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            formatBytes(spec.bytes) +
+                                (if (spec in required) "" else ", nieużywany") +
+                                if (unverified) ", na telefonie, wymaga weryfikacji" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (unverified) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (present) {
-                        Icon(Icons.Rounded.CheckCircle, "Pobrany", tint = MaterialTheme.colorScheme.secondary)
+                    if (isReady) {
+                        Icon(Icons.Rounded.CheckCircle, "Pobrany i zweryfikowany", tint = MaterialTheme.colorScheme.secondary)
+                    }
+                    if (isReady || unverified) {
                         IconButton(onClick = { deleting = spec }, enabled = idle) {
                             Icon(Icons.Rounded.Delete, "Usuń ${spec.label}")
                         }
@@ -142,6 +153,8 @@ fun ModelsScreen(vm: MainViewModel) {
             else -> {
                 if (d is DownloadState.Failed) Text(d.message, color = MaterialTheme.colorScheme.error)
                 val toDownload = missing.filterNot { it.fileName in legacy }
+                val unverified = missing.filter { it.fileName in present }
+                val toFetch = toDownload.filterNot { it.fileName in present }
                 if (!access) {
                     Text("Aby czytać i zapisywać modele w tym folderze, aplikacja potrzebuje dostępu do wszystkich plików.")
                     Button(
@@ -157,20 +170,35 @@ fun ModelsScreen(vm: MainViewModel) {
                     ) { Text("Zezwól na dostęp do plików") }
                 } else if (legacy.isNotEmpty()) {
                     val moving = formatBytes(ModelStore.ALL.filter { it.fileName in legacy }.sumOf { it.bytes })
-                    Button(onClick = vm::startDownload, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = requestDownload, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             if (toDownload.isEmpty()) "Przenieś pobrane modele ($moving)"
                             else "Przenieś ($moving) i pobierz (${formatBytes(toDownload.sumOf { it.bytes })})",
                         )
                     }
                 } else if (missing.isNotEmpty()) {
-                    Button(onClick = vm::startDownload, modifier = Modifier.fillMaxWidth()) {
-                        Text("Pobierz (${formatBytes(missing.sumOf { it.bytes })})")
+                    if (unverified.isNotEmpty()) {
+                        Text(
+                            "Część modeli jest już na telefonie, ale po aktualizacji aplikacji trzeba " +
+                                "sprawdzić ich sumy SHA-256, zanim silnik ich użyje. Weryfikacja czyta pliki " +
+                                "na miejscu, bez pobierania; plik o złej sumie zostanie pobrany od nowa.",
+                        )
                     }
-                    Text(
-                        "Najlepiej przez Wi-Fi. Potem aplikacja działa bez internetu.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Button(onClick = requestDownload, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            when {
+                                toFetch.isEmpty() -> "Zweryfikuj modele (bez pobierania)"
+                                unverified.isEmpty() -> "Pobierz (${formatBytes(toFetch.sumOf { it.bytes })})"
+                                else -> "Zweryfikuj i pobierz brakujące (${formatBytes(toFetch.sumOf { it.bytes })})"
+                            },
+                        )
+                    }
+                    if (toFetch.isNotEmpty()) {
+                        Text(
+                            "Najlepiej przez Wi-Fi. Potem aplikacja działa bez internetu.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -181,6 +209,14 @@ fun ModelsScreen(vm: MainViewModel) {
             "Ten telefon: ${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (!vm.npuSupported) {
+            Text(
+                "Ten układ nie ma Hexagona v81 (Snapdragon 8 Gen 5 / SM8845), więc backend NPU tu nie ruszy. " +
+                    "Zostaje GPU (Adreno) albo CPU — zwykle znacznie wolniej, a na starszych układach " +
+                    "silnik może się w ogóle nie uruchomić.",
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Column {
             Backend.entries.forEach { backend ->
                 ChoiceRow(backend.label, backend.note, settings.backend == backend, idle) {
@@ -233,13 +269,32 @@ fun ModelsScreen(vm: MainViewModel) {
             dismissButton = {
                 TextButton(
                     onClick = {
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", vm.logToShare())
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        context.startActivity(Intent.createChooser(send, "Udostępnij log"))
+                        scope.launch {
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", vm.logToShare())
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(Intent.createChooser(send, "Udostępnij log"))
+                        }
                     },
                 ) { Text("Udostępnij") }
             },
+        )
+    }
+    if (confirmSoc) {
+        AlertDialog(
+            onDismissRequest = { confirmSoc = false },
+            title = { Text("Inny układ niż docelowy") },
+            text = {
+                Text(
+                    "Ten telefon ma układ ${vm.socModel.ifBlank { "nieznany" }}, a nie Snapdragon 8 Gen 5 (SM8845). " +
+                        "Backend NPU (Hexagon v81) nie będzie tu działał; generowanie pójdzie na GPU albo CPU, " +
+                        "znacznie wolniej, i może się nie uruchomić. Modele zajmują kilka GB. Kontynuować?",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmSoc = false; vm.startDownload() }) { Text("Pobierz mimo to") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSoc = false }) { Text("Anuluj") } },
         )
     }
     deleting?.let { spec ->

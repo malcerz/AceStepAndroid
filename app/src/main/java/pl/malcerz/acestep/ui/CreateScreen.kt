@@ -75,8 +75,12 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
     val form by vm.form.collectAsStateWithLifecycle()
     val engine by vm.engine.collectAsStateWithLifecycle()
     val ready by vm.readyModels.collectAsStateWithLifecycle()
+    val present by vm.presentModels.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val modelsReady = ModelStore.required(settings.composer, settings.synth).all { it.fileName in ready }
+    val required = ModelStore.required(settings.composer, settings.synth)
+    val modelsReady = required.all { it.fileName in ready }
+    // Pliki są na telefonie, ale bez znacznika weryfikacji SHA po aktualizacji aplikacji.
+    val modelsUnverified = !modelsReady && required.all { it.fileName in ready || it.fileName in present }
     val undo by vm.undoForm.collectAsStateWithLifecycle()
     val idle = engine !is EngineState.Running
     var advanced by rememberSaveable { mutableStateOf(false) }
@@ -192,10 +196,10 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
             }
             AnimatedVisibility(advanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    NumberField("Tempo (BPM)", "puste = dobierze model", form.bpm, 3) { t -> vm.updateForm { it.copy(bpm = t) } }
+                    NumberField("Tempo (BPM)", "puste albo 0 = dobierze model", form.bpm, 3) { t -> vm.updateForm { it.copy(bpm = t) } }
                     Dropdown("Tonacja", keys, form.keyscale) { k -> vm.updateForm { it.copy(keyscale = k) } }
                     Dropdown("Metrum", meters, form.timesignature) { m -> vm.updateForm { it.copy(timesignature = m) } }
-                    NumberField("Kroki syntezy", "puste = ${settings.synth.steps}", form.steps, 3) { t -> vm.updateForm { it.copy(steps = t) } }
+                    NumberField("Kroki syntezy", "puste albo 0 = ${settings.synth.steps}", form.steps, 3) { t -> vm.updateForm { it.copy(steps = t) } }
                     NumberField("Seed", "puste = losowy", form.seed, 10) { t -> vm.updateForm { it.copy(seed = t) } }
                 }
             }
@@ -220,7 +224,10 @@ fun CreateScreen(vm: MainViewModel, openModels: () -> Unit) {
                     }
                 } else {
                     Button(onClick = openModels, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Text("Najpierw pobierz modele", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (modelsUnverified) "Zweryfikuj modele" else "Najpierw pobierz modele",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                 }
             }

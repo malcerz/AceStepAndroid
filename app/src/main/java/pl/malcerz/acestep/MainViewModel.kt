@@ -5,6 +5,8 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -32,12 +34,12 @@ import pl.malcerz.acestep.data.Updater
 import pl.malcerz.acestep.engine.Backend
 import pl.malcerz.acestep.engine.Composition
 import pl.malcerz.acestep.engine.EngineClient
-import pl.malcerz.acestep.engine.EngineService
 import pl.malcerz.acestep.engine.EngineState
 import pl.malcerz.acestep.engine.Expand
 import pl.malcerz.acestep.engine.GenerationRequest
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 
 data class Form(
     /** true: z krótkiego opisu kompozytor pisze całą piosenkę do edycji. */
@@ -86,6 +88,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             lyrics = prefs.getString("lyrics", "").orEmpty(),
             language = prefs.getString("language", "pl").orEmpty(),
             duration = prefs.getInt("duration", 60),
+            bpm = prefs.getString("bpm", "").orEmpty(),
+            keyscale = prefs.getString("keyscale", "").orEmpty(),
+            seed = prefs.getString("seed", "").orEmpty(),
+            timesignature = prefs.getString("timesignature", "").orEmpty(),
+            steps = prefs.getString("steps", "").orEmpty(),
+            sampling = LmSampling(
+                temperature = prefs.getFloat("samplingTemperature", 0.85f).toDouble(),
+                topP = prefs.getFloat("samplingTopP", 0.9f).toDouble(),
+                topK = prefs.getInt("samplingTopK", 0),
+                cfgScale = prefs.getFloat("samplingCfg", 2.0f).toDouble(),
+            ),
         ),
     )
     val form: StateFlow<Form> = _form
@@ -108,6 +121,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _readyModels = MutableStateFlow<Set<String>>(emptySet())
     val readyModels: StateFlow<Set<String>> = _readyModels
+
+    /** Pliki o właściwym rozmiarze, ale bez znacznika weryfikacji SHA (np. sprzed aktualizacji). */
+    private val _presentModels = MutableStateFlow<Set<String>>(emptySet())
+    val presentModels: StateFlow<Set<String>> = _presentModels
+
+    val socModel: String = Build.SOC_MODEL.orEmpty()
+
+    /** Backend NPU jest zbudowany tylko dla Hexagona v81 ze Snapdragona 8 Gen 5. */
+    val npuSupported: Boolean = socModel.equals(SUPPORTED_SOC, ignoreCase = true)
 
     /** Modele z wersji 0.1.0 czekające na przeniesienie do Modele/Music. */
     private val _legacyModels = MutableStateFlow<Set<String>>(emptySet())
@@ -134,6 +156,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val ramPeak: StateFlow<RamPeak?> = _ramPeak
 
     private var player: MediaPlayer? = null
+
+    /** Formularz z chwili wysłania rozszerzenia; pola zmienione w trakcie nie są nadpisywane wynikiem. */
+    private var expandBase: Form? = null
+
+    /** Konfiguracja ostatniego zlecenia; ciepły proces z tą samą konfiguracją nie liczy się podwójnie w RAM. */
+    private var lastConfig: String? = null
 
     init {
         refresh()
@@ -186,6 +214,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _storageAccess.value = models.hasAccess()
         _legacyModels.value = ModelStore.ALL.filter(models::isLegacy).map { it.fileName }.toSet()
         _readyModels.value = ModelStore.ALL.filter(models::isReady).map { it.fileName }.toSet()
+        _presentModels.value = ModelStore.ALL.filter { models.isPresent(it) && !models.isReady(it) }
+            .map { it.fileName }.toSet()
     }
 
     fun updateForm(change: (Form) -> Form) {
@@ -198,6 +228,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             putString("lyrics", f.lyrics)
             putString("language", f.language)
             putInt("duration", f.duration)
+            putString("bpm", f.bpm)
+            putString("keyscale", f.keyscale)
+            putString("seed", f.seed)
+            putString("timesignature", f.timesignature)
+            putString("steps", f.steps)
+            putFloat("samplingTemperature", f.sampling.temperature.toFloat())
+            putFloat("samplingTopP", f.sampling.topP.toFloat())
+            putInt("samplingTopK", f.sampling.topK)
+            putFloat("samplingCfg", f.sampling.cfgScale.toFloat())
         }
     }
 
@@ -235,9 +274,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val f = _form.value
         val s = _settings.value
         if (!models.hasAccess()) return show("Najpierw zezwól na dostęp do plików na karcie Modele.")
-        if (models.missing(s.composer, s.synth).isNotEmpty()) return show("Najpierw pobierz modele na karcie Modele.")
+        val missing = models.missing(s.composer, s.synth)
+        if (missing.isNotEmpty()) {
+            return show(
+                if (missing.all { models.isPresent(it) }) {
+                    "Modele są na telefonie, ale po aktualizacji trzeba je zweryfikować. " +
+                        "Na karcie Modele dotknij „Zweryfikuj modele” — bez ponownego pobierania."
+                } else {
+                    "Najpierw pobierz modele na karcie Modele."
+                },
+            )
+        }
+        val thermal = getApplication<Application>().getSystemService(PowerManager::class.java).currentThermalStatus
+        if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
+            return show("Telefon jest mocno nagrzany, więc nie startuję generowania. Poczekaj, aż ostygnie.")
+        }
+        if (!enoughMemory(s)) return
         stopPlayback()
+        if (expand != null) expandBase = f
         val keepLoaded = s.keepLoaded && fitsInMemory(s)
+        lastConfig = "${s.backend}/${s.composer}/${s.synth}/$keepLoaded"
         client.generate(
             GenerationRequest(
                 caption = if (expand == null) f.caption else f.caption.trim(),
@@ -251,10 +307,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 keyscale = f.keyscale,
                 timesignature = f.timesignature,
                 durationSeconds = f.duration,
-                bpm = f.bpm.toIntOrNull()?.coerceIn(30, 300) ?: 0,
+                // 0 znaczy to samo co puste pole: tempo dobierze model.
+                bpm = f.bpm.toIntOrNull()?.takeIf { it > 0 }?.coerceIn(30, 300) ?: 0,
                 // Każde rozszerzenie ma dać inną propozycję, nawet przy stałym seedzie utworu.
                 seed = f.seed.toLongOrNull()?.takeIf { expand == null && it in 0..0xFFFFFFFFL } ?: -1,
-                steps = f.steps.toIntOrNull()?.coerceIn(1, 200) ?: 0,
+                steps = f.steps.toIntOrNull()?.takeIf { it > 0 }?.coerceIn(1, 200) ?: 0,
                 sampling = f.sampling,
                 audioCodes = if (expand == null) f.audioCodes else emptyList(),
                 backend = s.backend,
@@ -266,31 +323,64 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    private fun freeRam() = Ram.read(getApplication()).let { it.totalBytes - it.usedBytes }
+
+    /** Ciepły proces z tą samą konfiguracją ma już modele w RAM; inny zostanie zabity przed startem. */
+    private fun warmSameConfig(s: Settings, keepLoaded: Boolean) =
+        client.enginePid != 0 && lastConfig == "${s.backend}/${s.composer}/${s.synth}/$keepLoaded"
+
+    /**
+     * Nawet przy wczytywaniu po kolei największy model musi się zmieścić z zapasem na system.
+     * Przy krytycznie niskim RAM-ie lepiej odmówić niż dać się zabić LMK w połowie syntezy.
+     */
+    private fun enoughMemory(s: Settings): Boolean {
+        if (warmSameConfig(s, s.keepLoaded) || warmSameConfig(s, !s.keepLoaded)) return true
+        val largest = ModelStore.required(s.composer, s.synth).maxOf { it.bytes }
+        if (freeRam() >= largest + CRITICAL_MARGIN) return true
+        show(
+            "Za mało wolnego RAM-u na wybrany model (${largest / 1_000_000_000} GB). " +
+                "Zamknij inne aplikacje albo wybierz mniejszy kompozytor/syntezę na karcie Modele.",
+        )
+        return false
+    }
+
     /** Komplet modeli w RAM-ie nie może wypchnąć z niego systemu, bo telefon przestaje wtedy reagować. */
     private fun fitsInMemory(s: Settings): Boolean {
-        if (client.enginePid != 0) return true
+        if (warmSameConfig(s, true)) return true
         val needed = ModelStore.required(s.composer, s.synth).sumOf { it.bytes } + MEMORY_MARGIN
-        val free = Ram.read(getApplication()).let { it.totalBytes - it.usedBytes }
-        if (needed <= free) return true
+        if (needed <= freeRam()) return true
         show("Za mało wolnego RAM-u na wszystkie modele naraz. Tym razem wczytam je po kolei.")
         return false
     }
 
-    private fun apply(c: Composition) = replaceForm { f ->
-        val instrumental = c.lyrics.trim().equals(GenerationRequest.INSTRUMENTAL, ignoreCase = true)
-        val lyrics = if (instrumental) "" else c.lyrics
-        f.copy(
-            simple = false,
-            instrumental = if (c.target == Expand.SONG) instrumental else f.instrumental,
-            caption = if (c.target == Expand.LYRICS) f.caption else c.caption,
-            lyrics = if (c.target == Expand.CAPTION) f.lyrics else lyrics.ifBlank { f.lyrics },
-            // Jak w wersji komputerowej: rozszerzenie wypełnia też tempo, tonację, metrum i język.
-            bpm = if (c.bpm > 0) c.bpm.toString() else f.bpm,
-            keyscale = Preset.normalizeKey(c.keyscale).ifEmpty { f.keyscale },
-            timesignature = c.timesignature.ifEmpty { f.timesignature },
-            language = c.language.takeIf { !f.instrumental && it.isNotEmpty() && it != "unknown" } ?: f.language,
-            audioCodes = emptyList(),
-        )
+    private fun apply(c: Composition) {
+        val base = expandBase
+        expandBase = null
+        var keptEdits = false
+        // Pole zmienione przez użytkownika w trakcie rozszerzania zostaje; wynik LM trafia
+        // tylko w pola nietknięte od wysłania zlecenia.
+        fun <T> pick(current: T, before: T?, result: T): T =
+            if (before == null || current == before) result else { keptEdits = true; current }
+        replaceForm { f ->
+            val instrumental = c.lyrics.trim().equals(GenerationRequest.INSTRUMENTAL, ignoreCase = true)
+            val lyrics = if (instrumental) "" else c.lyrics
+            f.copy(
+                simple = false,
+                instrumental = if (c.target == Expand.SONG) pick(f.instrumental, base?.instrumental, instrumental) else f.instrumental,
+                caption = if (c.target == Expand.LYRICS) f.caption else pick(f.caption, base?.caption, c.caption),
+                lyrics = if (c.target == Expand.CAPTION) f.lyrics else pick(f.lyrics, base?.lyrics, lyrics.ifBlank { f.lyrics }),
+                // Jak w wersji komputerowej: rozszerzenie wypełnia też tempo, tonację, metrum i język.
+                bpm = pick(f.bpm, base?.bpm, if (c.bpm > 0) c.bpm.toString() else f.bpm),
+                keyscale = pick(f.keyscale, base?.keyscale, Preset.normalizeKey(c.keyscale).ifEmpty { f.keyscale }),
+                timesignature = pick(f.timesignature, base?.timesignature, c.timesignature.ifEmpty { f.timesignature }),
+                language = pick(
+                    f.language, base?.language,
+                    c.language.takeIf { !f.instrumental && it.isNotEmpty() && it != "unknown" } ?: f.language,
+                ),
+                audioCodes = emptyList(),
+            )
+        }
+        if (keptEdits) show("Zostawiłem pola, które zmieniłeś w trakcie rozszerzania. Resztę wypełnił kompozytor.")
     }
 
     /** Podmienia formularz tak, żeby dało się to cofnąć. */
@@ -373,6 +463,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun startDownload() = _settings.value.let { DownloadService.start(getApplication(), it.composer, it.synth) }
     fun stopDownload() = DownloadService.stop(getApplication())
     fun deleteModel(spec: ModelStore.Spec) {
+        // Proces silnika może trzymać ten model w pamięci; zwolnij go, żeby nie generował ze skasowanego pliku.
+        client.release()
+        lastConfig = null
         models.delete(spec)
         refreshModels()
     }
@@ -456,14 +549,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fill(f, song.toPreset().copy(audioCodes = emptyList())).let { it.copy(language = it.language.ifBlank { f.language }) }
     }
 
-    /** Jeden plik do wysłania, z logami kilku ostatnich uruchomień. */
-    fun logToShare() = File(getApplication<Application>().filesDir, "logs/acestep-log.txt").apply {
-        parentFile?.mkdirs()
-        writeText("AceStepAndroid $version, ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}\n" + EngineService.logHistory(getApplication()))
+    /** Jeden plik do wysłania, z końcówkami logów kilku ostatnich uruchomień. */
+    suspend fun logToShare(): File = withContext(Dispatchers.IO) {
+        File(getApplication<Application>().filesDir, "logs/acestep-log.txt").apply {
+            parentFile?.mkdirs()
+            writeText(
+                "AceStepAndroid $version, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
+                    logTail(LOG_SHARE_BYTES),
+            )
+        }
     }
-    suspend fun readLog(): String = withContext(Dispatchers.IO) {
-        EngineService.logHistory(getApplication()).takeLast(LOG_CHARS)
+
+    suspend fun readLog(): String = withContext(Dispatchers.IO) { logTail(LOG_BYTES) }
+
+    /**
+     * Końcówki logów (bieżący i rotowane, od najstarszego), razem co najwyżej [maxBytes].
+     * Całych plików nie czytamy: przy verbose długi log mógłby wywrócić UI dokładnie przy awarii.
+     */
+    private fun logTail(maxBytes: Int): String {
+        val dir = File(getApplication<Application>().filesDir, "logs")
+        val files = (3 downTo 0).map { File(dir, if (it == 0) "engine.log" else "engine-$it.log") }
+            .filter { it.isFile }
+        if (files.isEmpty()) return ""
+        val perFile = (maxBytes / files.size).coerceAtLeast(1)
+        return files.joinToString("\n") { file ->
+            "===== ${file.name} =====\n" + tailBytes(file, perFile)
+        }
     }
+
+    private fun tailBytes(file: File, maxBytes: Int): String = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val start = (raf.length() - maxBytes).coerceAtLeast(0)
+            raf.seek(start)
+            val bytes = ByteArray((raf.length() - start).toInt())
+            raf.readFully(bytes)
+            // Pierwsza linia po cięciu może być urwana w połowie znaku; dekoder zastąpi ją znakiem zastępczym.
+            bytes.decodeToString()
+        }
+    }.getOrDefault("")
 
     fun show(text: String) { _message.value = text }
     fun messageShown() { _message.value = null }
@@ -478,7 +601,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val MIN_DURATION = 10
         const val MAX_DURATION = 240
         private const val JSON_LIMIT = 2_000_000
-        private const val LOG_CHARS = 60_000
+        private const val LOG_BYTES = 60_000
+        private const val LOG_SHARE_BYTES = 400_000
+        private const val CRITICAL_MARGIN = 1_500_000_000L
+        private const val SUPPORTED_SOC = "SM8845"
         private const val MEMORY_MARGIN = 2_500_000_000L
     }
 }

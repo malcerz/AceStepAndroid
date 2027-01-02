@@ -2,7 +2,11 @@ package pl.malcerz.acestep.data
 
 import android.content.Context
 import android.os.Environment
+import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 
 /** Pliki GGUF z https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF (MIT). */
 class ModelStore(context: Context) {
@@ -17,19 +21,60 @@ class ModelStore(context: Context) {
     /** Tu modele trzymała wersja 0.1.0. */
     private val legacyDir = File(context.filesDir, "models")
 
+    /**
+     * Znaczniki weryfikacji SHA-256: nazwa pliku -> "rozmiar:mtime:sha256".
+     * Folder modeli jest współdzielony, więc sam rozmiar nie dowodzi, że plik jest
+     * tym, który pobraliśmy; znacznik pozwala nie liczyć sumy przy każdym starcie,
+     * dopóki plik się nie zmieni.
+     */
+    private val verified = context.applicationContext
+        .getSharedPreferences("model-verification", Context.MODE_PRIVATE)
+
     fun hasAccess() = Environment.isExternalStorageManager()
 
     fun file(spec: Spec) = File(dir, spec.fileName)
     fun partial(spec: Spec) = File(dir, spec.fileName + ".part")
-    fun isReady(spec: Spec) = file(spec).length() == spec.bytes
     fun legacy(spec: Spec) = File(legacyDir, spec.fileName)
+
+    /** Plik o właściwym rozmiarze leży na miejscu, ale suma może być jeszcze niesprawdzona. */
+    fun isPresent(spec: Spec): Boolean {
+        val f = file(spec)
+        return !isSymlink(f) && f.isFile && f.length() == spec.bytes
+    }
+
+    /** Gotowy do użycia: właściwy rozmiar, nie symlink i suma zweryfikowana dla tego mtime. */
+    fun isReady(spec: Spec): Boolean {
+        if (!isPresent(spec)) return false
+        val f = file(spec)
+        return verified.getString(spec.fileName, null) == stamp(spec, f)
+    }
+
     /** Pobrany przez wersję 0.1.0 i jeszcze nieprzeniesiony do [dir]. */
-    fun isLegacy(spec: Spec) = !isReady(spec) && legacy(spec).length() == spec.bytes
+    fun isLegacy(spec: Spec) =
+        !isReady(spec) && !isSymlink(legacy(spec)) && legacy(spec).length() == spec.bytes
+
     fun missing(composer: Composer, synth: Synth) = required(composer, synth).filterNot(::isReady)
+
+    /**
+     * Liczy SHA-256 pliku modelu i przy zgodności zapisuje znacznik weryfikacji.
+     * Wołać tylko, gdy [isPresent] i nie [isReady] — to kilka GB odczytu.
+     */
+    suspend fun verify(spec: Spec): Boolean {
+        if (!isPresent(spec)) return false
+        if (sha256(file(spec)) != spec.sha256) return false
+        markVerified(spec)
+        return true
+    }
+
+    /** Znacznik po pobraniu: suma była właśnie sprawdzona na pliku .part przed rename. */
+    fun markVerified(spec: Spec) {
+        verified.edit().putString(spec.fileName, stamp(spec, file(spec))).apply()
+    }
 
     fun delete(spec: Spec) {
         file(spec).delete()
         partial(spec).delete()
+        verified.edit().remove(spec.fileName).apply()
     }
 
     /** Usuwa z prywatnego folderu to, co jest już w [dir], oraz niedokończone pobrania. */
@@ -38,9 +83,28 @@ class ModelStore(context: Context) {
         legacyDir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
     }
 
+    private fun stamp(spec: Spec, f: File) = "${f.length()}:${f.lastModified()}:${spec.sha256}"
+
     companion object {
         const val FOLDER = "Modele/Music"
         private const val BASE_URL = "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/666ac70204440867d8c01ba4b119cc79c95b370a"
+
+        /** Symlink w folderze współdzielonym mógłby wskazać silnikowi cudzy plik. */
+        fun isSymlink(f: File): Boolean = Files.isSymbolicLink(f.toPath())
+
+        suspend fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1 shl 20)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
 
         val TEXT_ENCODER = Spec("Qwen3-Embedding-0.6B-Q8_0.gguf", "Koder tekstu", 784_144_960L, "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321")
         val LM_SMALL = Spec("acestep-5Hz-lm-0.6B-Q8_0.gguf", "Kompozytor 0.6B", 709_846_656L, "bdaf9e292d4470f31c19cafeaca1b74936a114667e3a85e5d33b65247e9908ec")
