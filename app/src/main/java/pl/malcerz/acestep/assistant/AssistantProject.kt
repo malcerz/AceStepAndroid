@@ -83,20 +83,10 @@ object AssistantProjectJson {
      * w gramatykę, więc model nie może wygenerować wartości spoza nich.
      */
     val GRAMMAR: String = """
-        root ::= ws "{" ws
-          "\"title\"" ws ":" ws string "," ws
-          "\"caption\"" ws ":" ws string "," ws
-          "\"lyrics\"" ws ":" ws string "," ws
-          "\"vocalLanguage\"" ws ":" ws language "," ws
-          "\"bpm\"" ws ":" ws bpm "," ws
-          "\"keyscale\"" ws ":" ws keyscale "," ws
-          "\"timeSignature\"" ws ":" ws timesignature "," ws
-          "\"durationSec\"" ws ":" ws duration "," ws
-          "\"instrumental\"" ws ":" ws boolean
-          ws "}" ws
+        root ::= ws "{" ws "\"title\"" ws ":" ws string "," ws "\"caption\"" ws ":" ws string "," ws "\"lyrics\"" ws ":" ws string "," ws "\"vocalLanguage\"" ws ":" ws language "," ws "\"bpm\"" ws ":" ws bpm "," ws "\"keyscale\"" ws ":" ws keyscale "," ws "\"timeSignature\"" ws ":" ws timesignature "," ws "\"durationSec\"" ws ":" ws duration "," ws "\"instrumental\"" ws ":" ws boolean ws "}" ws
         ws ::= [ \t\n]*
         string ::= "\"" (
-          [^"\\\x7F\x00-\x1F] |
+          [^"\\x7F\x00-\x1F] |
           "\\" (["\\bfnrt/] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])
         )* "\""
         language ::= "\"" ([a-z] [a-z] [a-z]?)? "\""

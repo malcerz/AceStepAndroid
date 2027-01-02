@@ -357,6 +357,10 @@ class AssistantStage2Test {
             assertTrue("pole $field w gramatyce po pozycji $position", next > position)
             position = next
         }
+        // GBNF: sekwencja reguły nie może łamać się na linie (parser llama.cpp
+        // kończy regułę na znaku nowej linii) — root musi być jedną linią.
+        val rootLine = grammar.lineSequence().first()
+        for (field in fields) assertTrue("pole $field w linii root", "\\\"$field\\\"" in rootLine)
         assertTrue("\"300\"" in grammar)
         assertTrue("\"240\"" in grammar)
     }
