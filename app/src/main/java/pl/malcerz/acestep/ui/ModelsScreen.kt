@@ -232,9 +232,8 @@ fun ModelsScreen(vm: MainViewModel) {
             confirmButton = { TextButton(onClick = { log = null }) { Text("Zamknij") } },
             dismissButton = {
                 TextButton(
-                    enabled = vm.logFile().exists(),
                     onClick = {
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", vm.logFile())
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", vm.logToShare())
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         context.startActivity(Intent.createChooser(send, "Udostępnij log"))

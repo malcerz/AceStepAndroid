@@ -49,6 +49,14 @@ Na karcie **Modele** wybierasz osobno kompozytora (0.6B, 1.7B, 4B) i syntezę (D
 - **Wczytaj JSON** i **Zapisz JSON** używają formatu [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) z komputera (pliki zapisywane obok utworów). Zgodność sprawdza CI na prawdziwym kodzie wersji komputerowej.
 - JSON zapisany z piosenki zawiera też jej kompozycję (`audio_codes`). Drugi program odtworzy ten sam utwór, brzmienie może się trochę różnić.
 
+## Przerywanie i zawieszenia
+
+- **Przerwij** (w aplikacji albo w powiadomieniu) działa najwyżej 5 s. Jeśli silnik nie reaguje, aplikacja kończy jego proces, a system zwalnia NPU i pamięć.
+- Gdy NPU nie odpowie przez 60 s, silnik zatrzymuje się sam i aplikacja pokazuje błąd.
+- Inne modele zawsze dostają nowy proces silnika.
+- Log zawiera kilka ostatnich uruchomień, więc przetrwa ponowną próbę.
+- Przerywanie, awarię i zmianę modelu sprawdza CI na emulatorze z atrapą silnika, która umie się zawiesić (`native/stub`).
+
 ## Gdy NPU nie ruszy
 
 Na karcie **Modele** dotknij **Pokaż log silnika** i udostępnij plik. Szukaj linii `ggml-hex:`. Do czasu naprawy można przełączyć się tam na GPU (Adreno).

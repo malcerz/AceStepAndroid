@@ -67,6 +67,20 @@ data class GenerationRequest(
     /** null = generowanie utworu. */
     val expand: Expand? = null,
 ) {
+    /** Zmiana któregokolwiek z tych ustawień wymaga nowego procesu silnika. */
+    val config get() = "$backend/$composer/$synth/$keepLoaded"
+
+    fun plan(warm: Boolean) = JobPlan(
+        backend = backend, composer = composer, synth = synth,
+        audioSeconds = if (audioCodes.isNotEmpty()) audioCodes.size / 5 else durationSeconds,
+        steps = if (steps > 0) steps else synth.steps,
+        composes = audioCodes.isEmpty(),
+        fillsMetadata = bpm <= 0 || keyscale.isEmpty() || timesignature.isEmpty() || language.isEmpty(),
+        textOnly = expand != null,
+        lyricsLength = lyrics.length,
+        warm = warm,
+    )
+
     fun toBundle() = Bundle().apply {
         putString("caption", caption)
         putString("lyrics", lyrics)
@@ -124,4 +138,30 @@ object Msg {
     const val CANCELLED = 12
     const val FAILED = 13
     const val COMPOSED = 14
+    const val HELLO = 15
+
+    /** Każda wiadomość od silnika niesie PID jego procesu. */
+    const val PID = "pid"
+    const val KILLED = "killed"
+}
+
+fun JobProgress.toBundle() = Bundle().apply {
+    putIntArray("stages", IntArray(stages.size) { stages[it].stage.ordinal })
+    putLongArray("stageElapsed", LongArray(stages.size) { stages[it].elapsedMs })
+    putLongArray("stageRemaining", LongArray(stages.size) { stages[it].remainingMs })
+    putBooleanArray("stageDone", BooleanArray(stages.size) { stages[it].done })
+    putLong("elapsed", elapsedMs)
+    putLong("remaining", remainingMs)
+    putFloat("fraction", fraction)
+}
+
+fun jobProgressFrom(b: Bundle): JobProgress? {
+    val stages = b.getIntArray("stages") ?: return null
+    val elapsed = b.getLongArray("stageElapsed") ?: return null
+    val remaining = b.getLongArray("stageRemaining") ?: return null
+    val done = b.getBooleanArray("stageDone") ?: return null
+    return JobProgress(
+        stages.indices.map { StageProgress(Stage.entries[stages[it]], elapsed[it], remaining[it], done[it]) },
+        b.getLong("elapsed"), b.getLong("remaining"), b.getFloat("fraction"),
+    )
 }

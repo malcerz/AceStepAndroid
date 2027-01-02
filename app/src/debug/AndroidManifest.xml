@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Pusty ekran, żeby test mógł uruchomić usługę na pierwszym planie bez MainActivity i jej klienta. -->
+        <activity android:name="android.app.Activity" android:exported="true" android:theme="@android:style/Theme.DeviceDefault" />
+    </application>
+</manifest>

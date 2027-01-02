@@ -19,7 +19,6 @@ object NativeEngine {
 
     external fun backendName(handle: Long): ByteArray
     external fun cancel(handle: Long)
-    external fun destroy(handle: Long)
 
     /** Zwraca [opis, tekst, tonacja, język, "bpm|metrum"] albo null po anulowaniu. */
     external fun compose(
