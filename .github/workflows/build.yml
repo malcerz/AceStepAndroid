@@ -63,8 +63,8 @@ jobs:
           key: jnilibs-assistant-${{ steps.pins.outputs.ref }}-${{ hashFiles('native/patches/assistant/*.patch', 'native/assistant/CMakeLists.txt', 'native/assistant/assistant_stats.h', 'native/assistant_jni.cpp', 'scripts/fetch-assistant-sources.sh', 'scripts/build-assistant-android.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          scripts/fetch-assistant-sources.sh
-          scripts/build-assistant-android.sh
+          bash scripts/fetch-assistant-sources.sh
+          bash scripts/build-assistant-android.sh
       - uses: actions/upload-artifact@v4
         with:
           name: jniLibs-assistant
@@ -92,7 +92,7 @@ jobs:
           path: native/assistant-src
           key: assistant-src-${{ steps.pins.outputs.ref }}-${{ hashFiles('native/patches/assistant/*.patch') }}
       - name: Źródła asystenta (pin + patche)
-        run: scripts/fetch-assistant-sources.sh
+        run: bash scripts/fetch-assistant-sources.sh
       - name: Test statystyk i kompilacja JNI
         run: |
           g++ -std=c++17 -O1 -Wall -Wextra -o "$RUNNER_TEMP/assistant_host_test" native/assistant/host_test.cpp
